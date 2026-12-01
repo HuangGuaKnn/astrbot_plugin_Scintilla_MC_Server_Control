@@ -44,6 +44,7 @@ _BROADCAST_OK_STATUSES = frozenset({"success"})
 _BROADCAST_UNCONFIRMED_STATUSES = frozenset({"inferred_success", "dispatched_unconfirmed"})
 
 PAGE_PREFIX = "astrbot_plugin_Scintilla_MC_Server_Control/page"
+_STALE_PLAYER_ROSTER = "RCON 目标或配置已变化，请刷新名单后重新预览"
 
 # 插件展示信息（与 metadata.yaml 保持一致）
 # v0.21.22 开源卫生：# _cfg_path 不再写死本机路径（与 main.py 同款自适应写法），
@@ -220,6 +221,7 @@ class McControlWebApi:
         reg(f"{PAGE_PREFIX}/player/action", self.player_action, ["POST"], "执行或预览玩家管理操作")
         reg(f"{PAGE_PREFIX}/player/audit", self.player_audit, ["GET"], "最近玩家操作审计")
         reg(f"{PAGE_PREFIX}/player/bans", self.player_bans, ["GET"], "封禁名单与玩家管理名单")
+        reg(f"{PAGE_PREFIX}/player/bans/batch", self.player_ban_batch, ["POST"], "预览或执行批量解封")
         reg(f"{PAGE_PREFIX}/player/ip/search", self.player_ip_search, ["POST"], "重新搜索玩家进服 IP")
         reg(f"{PAGE_PREFIX}/console/preview", self.console_preview, ["POST"], "检查终端命令与风险提示")
         reg(f"{PAGE_PREFIX}/console/execute", self.console_execute, ["POST"], "执行终端命令")
@@ -1471,7 +1473,8 @@ class McControlWebApi:
 
         def token_for(command):
             # 旧插件实例、旧连接或旧配置签下的预览不会在当前目标上通过。
-            payload = json.dumps([scope, actor, command, id(rcon), generation]).encode("utf-8")
+            domain = "player/roster" if command is None else scope
+            payload = json.dumps([domain, actor, command, id(rcon), generation]).encode("utf-8")
             return hmac.new(self._confirmation_key, payload, "sha256").hexdigest()
 
         def target_is_current():
@@ -1480,6 +1483,15 @@ class McControlWebApi:
                     and getattr(self.plugin, "_rcon", rcon) is rcon)
 
         return rcon, token_for, target_is_current
+
+    @staticmethod
+    def _player_roster_matches(stamp, token_for, target_is_current):
+        return (isinstance(stamp, str) and re.fullmatch(r"[0-9a-f]{64}", stamp) is not None
+                and target_is_current() and hmac.compare_digest(stamp, token_for(None)))
+
+    @staticmethod
+    def _stale_player_roster():
+        return json_response({"ok": False, "error": _STALE_PLAYER_ROSTER, "refresh_required": True})
 
     @staticmethod
     def _preview_request(body, *, required):
@@ -1538,6 +1550,10 @@ class McControlWebApi:
         try:
             preview, expected, token = self._preview_request(body, required=True)
             rcon, token_for, target_is_current = await self._action_target("player", actor)
+            if "target_stamp" in body and not self._player_roster_matches(
+                body["target_stamp"], token_for, target_is_current,
+            ):
+                return self._stale_player_roster()
             if preview:
                 command = player_admin.build_command(action, player, reason, self.plugin._resolve_version_info())
                 return json_response({"ok": True, "action": action, "player": player, "command": command,
@@ -1567,12 +1583,70 @@ class McControlWebApi:
         return json_response({"ok": True, "authorized": True, "items": items})
 
     async def player_bans(self):
-        if not self._player_admin_username():
+        actor = self._player_admin_username()
+        if not actor:
             return self._player_admin_forbidden()
-        result = await player_admin.get_bans(self.plugin)
-        result["online"] = await player_admin.get_online(self.plugin, management=True)
-        result["whitelist"] = await player_admin.get_whitelist(self.plugin)
-        return json_response({"ok": True, "authorized": True, **result})
+        try:
+            rcon, token_for, target_is_current = await self._action_target("player/roster", actor)
+            result = await player_admin.get_bans(self.plugin, rcon, target_is_current=target_is_current)
+            result["online"] = await player_admin.get_online(
+                self.plugin, rcon, management=True, target_is_current=target_is_current,
+            )
+            result["whitelist"] = await player_admin.get_whitelist(self.plugin, rcon, target_is_current=target_is_current)
+            if target_is_current():
+                return json_response({"ok": True, "authorized": True, "target_stamp": token_for(None), **result})
+            note = _STALE_PLAYER_ROSTER
+        except RconError as exc:
+            note = _STALE_PLAYER_ROSTER if str(exc) == STALE_TARGET_NOTE else str(exc)
+        except (OSError, TypeError, ValueError) as exc:
+            note = str(exc) or type(exc).__name__
+        return json_response({"ok": False, "authorized": True, **player_admin.unavailable_bans(note)})
+
+    async def player_ban_batch(self):
+        actor = self._player_admin_username()
+        if not actor:
+            return self._player_admin_forbidden()
+        body, error = await self._body()
+        if error:
+            return json_response({"ok": False, "error": error}, status_code=400)
+        preview = body.get("preview", "preview_token" not in body)
+        token = body.get("preview_token")
+        kind = body.get("kind")
+        try:
+            if not isinstance(preview, bool):
+                raise ValueError("预览参数格式无效")
+            targets = player_admin.batch_unban_targets(kind, body.get("names"), self.plugin._resolve_version_info())
+            requested = list(targets.values())
+            commands = body.get("commands")
+            if not preview:
+                if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token):
+                    raise ValueError("请先预览并确认批量解封")
+                if (not isinstance(commands, list) or len(commands) > len(requested)
+                        or not all(isinstance(command, str) for command in commands)):
+                    raise ValueError("批量解封命令清单格式无效")
+                approved = set(commands)
+                if commands != [command for command in requested if command in approved]:
+                    raise ValueError("命令清单已变化，请重新预览")
+            rcon, token_for, target_is_current = await self._action_target("player/bans/batch", actor)
+            if not self._player_roster_matches(body.get("target_stamp"), token_for, target_is_current):
+                return self._stale_player_roster()
+            if preview:
+                result = await player_admin.preview_ban_batch(self.plugin, kind, targets, rcon)
+                if not target_is_current():
+                    return self._stale_player_roster()
+                if result["ok"]:
+                    result["preview_token"] = token_for([kind, requested, result["commands"]])
+                    result["target_stamp"] = token_for(None)
+                return json_response(result)
+            if not hmac.compare_digest(token, token_for([kind, requested, commands])):
+                return json_response({"ok": False, "error": STALE_TARGET_NOTE})
+            return json_response(await player_admin.run_ban_batch(
+                self.plugin, kind, targets, commands, actor=actor, rcon=rcon, target_is_current=target_is_current,
+            ))
+        except ValueError as exc:
+            return json_response({"ok": False, "error": str(exc)}, status_code=400)
+        except RconError as exc:
+            return json_response({"ok": False, "error": str(exc)})
 
     async def player_ip_search(self):
         if not self._console_admin_username():

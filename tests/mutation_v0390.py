@@ -16,10 +16,17 @@ def mutation_cases():
         ),
         Case(
             "E6", "校准被改成永远失败（判据静默跳过）", "tests/test_v0390_verify_pipeline.py",
-            "            if len(after) > len(before):\n                return True",
+            "            if has_window:\n                return True",
             "            if False:\n                return True",
             (*baseline, "NoConsoleWindow.test_c0_ruler_calibration_uses_the_probe"),
             "C0 量得到窗口时校准必须为真", baseline,
+        ),
+        Case(
+            "E7", "对照进程启动时忽略隐藏窗口设置", "tests/test_v0390_verify_pipeline.py",
+            "    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW",
+            "    startupinfo.dwFlags |= 0",
+            (*baseline, "NoConsoleWindow.test_c0_probe_child_uses_hidden_startup"),
+            "C0 校准子进程必须使用 SW_HIDE 启动", baseline,
         ),
         Case(
             "E5", "子进程失败后跳过工作副本还原", "tests/mutation_all.py",

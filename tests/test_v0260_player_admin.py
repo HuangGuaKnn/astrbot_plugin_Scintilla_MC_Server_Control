@@ -609,7 +609,7 @@ class PlayerAdminCheck(unittest.IsolatedAsyncioTestCase):
             if any(isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
                    and child.func.id == definitions[0] for child in ast.walk(node))
         }
-        self.assertEqual(callers, {"_player_bans", "_append_ip_bans", "_apply_action"},
+        self.assertEqual(callers, {"_player_bans", "_append_ip_bans", "_verify_ban_readback"},
                          "三处回读必须共用同一个黏连核对函数")
 
     async def test_p05_whitelist_requires_membership_readback(self):
@@ -716,20 +716,27 @@ class PlayerAdminCheck(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(result["state"], "ok")
                 self.assertEqual(result["raw"], raw)
 
-    async def test_p11_remote_banlist_preserves_runtime_names_and_unknown_details(self):
+    async def test_p11_remote_banlist_preserves_runtime_names_and_wire_details(self):
         plugin = FakePlugin({"banlist players": BANNED, "list": EMPTY})
         code, result = await call(plugin, "GET", "bans")
         self.assertEqual(code, 200)
         self.assertEqual(result["state"], "ok")
         self.assertEqual([row["name"] for row in result["items"]], ["Steve"], "P11 名单来自运行时")
         item = result["items"][0]
-        self.assertIs(item["detail_available"], False)
-        for key in ("reason", "created", "expires", "source"):
-            with self.subTest(detail=key):
-                self.assertIn("未知", item.get(key, ""), "P11 未配置目录时详情必须明写未知")
-        self.assertIn("server_dir", result["detail_note"], "P11 说明为何读不到详情")
+        self.assertIs(item["detail_available"], True)
+        self.assertEqual((item["reason"], item["source"]), ("matrix-v0260", "Rcon"))
+        self.assertEqual((item["created"], item["expires"]), ("—", "—"))
         self.assertIn(("send", "banlist players"), plugin.events)
         self.assertIn(("send", "list"), plugin.events)
+
+    async def test_p11_local_missing_file_details_stay_explicit(self):
+        plugin = FakePlugin({"banlist players": BANNED, "list": EMPTY}, server_dir=str(self.path))
+        code, result = await call(plugin, "GET", "bans")
+        self.assertEqual(code, 200)
+        item = result["items"][0]
+        self.assertIs(item["detail_available"], False)
+        for key in ("reason", "created", "expires", "source"):
+            self.assertEqual(item[key], "未知", "P11 本地文件无详情时必须明写未知")
 
     async def test_p11_local_file_enriches_but_cannot_change_membership(self):
         with io.open(self.path / "banned-players.json", "w", encoding="utf-8", newline="\n") as out:

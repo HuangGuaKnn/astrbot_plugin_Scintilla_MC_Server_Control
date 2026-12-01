@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import ipaddress
 import json
@@ -9,11 +10,12 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 
 from . import server_card
 from .command_result import CommandResult, classify_command_output
-from .log_watcher import LoginIpResult, LogWatcher
+from .log_watcher import LoginIpResult, LogWatcher, run_blocking
 from .rcon import AsyncRcon, RconError, STALE_TARGET_NOTE
 from .skins import avatar_metadata
 from .strict_bool import strict_bool
@@ -23,6 +25,7 @@ from .version_caps import ITEM_PREFLATTEN_CUTOVER, VersionInfo
 ACTIONS = ("kick", "ban", "unban", "whitelist_add", "whitelist_remove", "ban_ip", "unban_ip")
 #: IP 封禁动作：目标是 IP 而不是玩家名，校验与回读都另走一条
 _IP_ACTIONS = frozenset({"ban_ip", "unban_ip"})
+_BAN_AUDIT_ACTIONS = _IP_ACTIONS | {"ban", "unban"}
 _WRITE_PREFIX = {
     "kick": "kick",
     "ban": "ban",
@@ -41,6 +44,17 @@ _READBACK_COMMAND = {
     "ban_ip": "banlist ips",
     "unban_ip": "banlist ips",
 }
+BATCH_UNBAN_LIMIT = 50
+BATCH_UNBAN_INTERVAL = 0.075
+_BATCH_BASE_TIMEOUT = 10.0
+_BATCH_TIMEOUT_PER_TARGET = 0.5
+_BATCH_TIMEOUT_NOTE = "已达到批量解封等待上限"
+_BATCH_UNBAN_ACTIONS = {"players": "unban", "ips": "unban_ip"}
+_ALREADY_UNBANNED = {
+    "unban": "Nothing changed. The player isn't banned",
+    "unban_ip": "Nothing changed. That IP isn't banned",
+}
+_BATCH_ABSENT = "已不在名单（跳过）"
 _PLAYER_NAME = re.compile(r"[A-Za-z0-9_]{1,16}")
 _LAN_IPV4 = tuple(ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 #: `banlist ips` 的确定形态：`<ip> was banned by <source>: <reason>`。
@@ -48,6 +62,7 @@ _LAN_IPV4 = tuple(ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.
 _IP_ENTRY = re.compile(r"(?P<ip>[0-9A-Fa-f:.]+)\s+was banned by\s+(?P<src>[^:]+):\s*(?P<reason>.*)", re.I)
 _BAN_COUNT = re.compile(r"There are\s+(\d+)\b", re.I)
 _NO_BANS = re.compile(r"There are no (?:IP )?bans?|There are (?:0 )?total banned IPs:\s*", re.I)
+_LEGACY_IP_BANS = re.compile(r"There are (\d+) total banned IP addresses:\s*(.*)", re.I | re.DOTALL)
 
 
 def normalize_ip(text: str) -> str:
@@ -66,7 +81,7 @@ def normalize_ip(text: str) -> str:
 
 
 def _parse_ip_bans(text: str) -> list[str] | None:
-    """解析 `banlist ips`。只认「IP + was banned by」的确定形态，**不许猜**。
+    """解析现代 IP 封禁回包及旧版有明确分隔符的纯地址名单。
 
     声明数量与条目数不符时返回 None（沿用 v0.26 对 `/list` 的口径）：
     少一条 IP 就意味着页面显示不全，而 IP 列表是拿来做安全判断的，宁可报「认不出」。
@@ -76,6 +91,16 @@ def _parse_ip_bans(text: str) -> list[str] | None:
         return None
     if _NO_BANS.fullmatch(clean):
         return []
+    legacy = _LEGACY_IP_BANS.fullmatch(clean)
+    if legacy:
+        try:
+            expected = int(legacy[1])
+            addresses = [normalize_ip(part) for part in _joined_names(legacy[2])]
+        except ValueError:
+            return None
+        if len(addresses) != expected or len(set(addresses)) != expected:
+            return None
+        return addresses
     # 先取声明数量，再把「There are N bans:」这类前缀剥掉再扫 IP。
     # 不剥的话，IP 字符类 `[0-9A-Fa-f:.]+` 会把前缀末尾那个**冒号**吞进候选
     # （拿到 ":203.0.113.99"）→ ip_address() 报错 → 跳过 → 声明数与实际数对不上
@@ -86,14 +111,17 @@ def _parse_ip_bans(text: str) -> list[str] | None:
     body = re.sub(r"^There are\s+\d+\b[^:]*:\s*", "", clean, flags=re.I)
 
     found: list[str] = []
-    for match in _IP_ENTRY.finditer(body):
-        candidate = match.group("ip")
+    for line in body.splitlines():
+        match = _IP_ENTRY.fullmatch(line.strip())
+        if match is None:
+            return None
         try:
-            address = str(ipaddress.ip_address(candidate))
+            address = normalize_ip(match["ip"])
         except ValueError:
-            continue
-        if address not in found:
-            found.append(address)
+            return None
+        if address in found:
+            return None
+        found.append(address)
     if declared and int(declared.group(1)) != len(found):
         return None
     return found or None
@@ -104,6 +132,16 @@ _MODERN_BANS = re.compile(r"There are (\d+) ban(?:s|\(s\)):\s*(.*)", re.DOTALL)
 _BAN_ENTRY_NAME = re.compile(r"([A-Za-z0-9_]{1,16}) was banned by ")
 _BAN_ENTRY_IP = re.compile(r"([0-9A-Fa-f:.]+(?:%[A-Za-z0-9_.-]+)?) was banned by ")
 _BAN_ENTRY = re.compile(r"([A-Za-z0-9_]{1,16}) was banned by [^:\r\n]+: [^\r\n]*")
+_SINGLE_BAN_DETAIL = re.compile(r"(\S+) was banned by ([^:\r\n]+): ([^\r\n]+)")
+_BAN_FORMAT_HINTS = (
+    ("LiteBans", re.compile(
+        r"Target \[[^\]\r\n]+\] is banned:\s*Banned by:[^\r\n]+\r?\n"
+        r"Reason:[^\r\n]+\r?\nBanned on:[^\r\n]+\r?\nBanned until:", re.I)),
+    ("AdvancedBan", re.compile(r"AdvancedBan[ \t]+»[ \t]+Banlist:[ \t]*(?:\r?\n|$)", re.I)),
+    ("EssentialsX", re.compile(
+        r"Player [^\r\n]+ has been offline since [^\r\n]+\r?\n(?s:.*?)^[ \t]*- Banned: [^\r\n]+",
+        re.I | re.M)),
+)
 _WHITELIST = re.compile(
     r"There are (\d+)(?: \(out of \d+ seen\))? whitelisted player(?:s|\(s\)):\s*(.*)",
     re.DOTALL,
@@ -166,6 +204,30 @@ def build_command(action, player, reason, caps: VersionInfo) -> str:
     if action in ("kick", "ban", "ban_ip") and reason and caps.at_least(ITEM_PREFLATTEN_CUTOVER):
         command += f" {reason}"
     return command
+
+
+def batch_unban_targets(kind, names, caps: VersionInfo) -> dict[str, str]:
+    """按请求顺序返回规范化的目标和对应解封命令。"""
+    if not isinstance(kind, str) or kind not in _BATCH_UNBAN_ACTIONS:
+        raise ValueError("批量解封类型需要 players 或 ips")
+    if not isinstance(names, list) or not names:
+        raise ValueError("至少选择一条封禁记录")
+    if len(names) > BATCH_UNBAN_LIMIT:
+        raise ValueError(f"请分片，本页最多 {BATCH_UNBAN_LIMIT} 条")
+    targets = {}
+    seen = set()
+    action = _BATCH_UNBAN_ACTIONS[kind]
+    for name in names:
+        if kind == "ips" and (not isinstance(name, str) or not re.fullmatch(r"[0-9A-Fa-f:.]+", name.strip())):
+            raise ValueError("批量解封仅支持单个 IPv4 / IPv6 地址")
+        command = build_command(action, name, "", caps)
+        target = command.partition(" ")[2]
+        key = target.casefold()
+        if key in seen:
+            raise ValueError("批量解封名单包含重复目标")
+        seen.add(key)
+        targets[target] = command
+    return targets
 
 
 @dataclass
@@ -277,10 +339,14 @@ def _parse_whitelist(text: str) -> list[str] | None:
     return names if _valid_names(names, int(match[1])) else None
 
 
-async def _read_roster(plugin, command: str, rcon=None, *, sample=False, display=False) -> dict:
-    reply = await _send(plugin, command, rcon, sample=sample)
+async def _read_roster(plugin, command: str, rcon=None, *, sample=False, display=False, audit_scope=False,
+                       target_is_current=None) -> dict:
+    reply = await _send(plugin, command, rcon, sample=sample, target_is_current=target_is_current)
+    if target_is_current is not None and not target_is_current():
+        raise RconError(STALE_TARGET_NOTE, phase=RconError.PHASE_CONNECT)
     players = None
     online = None
+    legacy_ip_empty = False
     complete = reply.verdict is not None and reply.verdict.boundary_confirmed is not False
     if (reply.verdict is not None and (complete or reply.sampled or display)
             and reply.verdict.status not in ("failed", "syntax_error")):
@@ -293,12 +359,13 @@ async def _read_roster(plugin, command: str, rcon=None, *, sample=False, display
             players = _parse_bans(text)
         elif command == "banlist ips":
             players = _parse_ip_bans(text)
+            legacy_ip_empty = players == [] and _LEGACY_IP_BANS.fullmatch(text) is not None
         else:
             players = _parse_whitelist(text)
 
     if reply.sampled and players is None:
         # 单帧的在线名单无法与头部人数核对时，回读整条响应。
-        return await _read_roster(plugin, command, reply.rcon, display=display)
+        return await _read_roster(plugin, command, reply.rcon, display=display, target_is_current=target_is_current)
 
     if reply.blocked:
         state, note = server_card.STATE_UNSUPPORTED, reply.blocked
@@ -310,6 +377,8 @@ async def _read_roster(plugin, command: str, rcon=None, *, sample=False, display
             note = "服务端响应边界未确认，名单可能不完整"
         if command == "list" and state == server_card.STATE_OK and not players:
             state, note = server_card.STATE_EMPTY, "服务器当前没有玩家在线"
+        if legacy_ip_empty and state == server_card.STATE_OK:
+            state, note = server_card.STATE_EMPTY, "IP 封禁名单为空"
 
     result = {"command": command, "players": players or [], **_status(state, note, reply.raw)}
     if command == "list":
@@ -320,6 +389,10 @@ async def _read_roster(plugin, command: str, rcon=None, *, sample=False, display
             result["boundary_confirmed"] = reply.verdict.boundary_confirmed
     elif command in ("banlist players", "banlist ips"):
         result["boundary_confirmed"] = complete and reply.verdict.boundary_confirmed is True
+        if legacy_ip_empty and state == server_card.STATE_EMPTY:
+            result["state_label"] = "名单为空"
+        if audit_scope and result["boundary_confirmed"]:
+            result["_audit_scope"] = _rcon_audit_scope(reply.rcon)
     return result
 
 
@@ -373,9 +446,10 @@ def online_avatars(names: list[str]) -> dict[str, dict[str, str]]:
     return {name: avatar_metadata(name) for name in names if _PLAYER_NAME.fullmatch(name)}
 
 
-async def get_online(plugin, *, management=False) -> dict:
+async def get_online(plugin, rcon=None, *, management=False, target_is_current=None) -> dict:
     """在线名单及最近进服 IP。监听索引未命中时批量查询本地日志。"""
-    result = await _read_roster(plugin, "list", sample=not management, display=True)
+    result = await _read_roster(plugin, "list", rcon, sample=not management, display=True,
+                                target_is_current=target_is_current)
     players = result.get("players") or []
     if not players:
         return result
@@ -393,9 +467,9 @@ async def get_online(plugin, *, management=False) -> dict:
     return result
 
 
-async def get_whitelist(plugin) -> dict:
+async def get_whitelist(plugin, rcon=None, *, target_is_current=None) -> dict:
     """读取完整的服务器白名单，保留失败状态及 RCON 原文。"""
-    result = await _read_roster(plugin, "whitelist list")
+    result = await _read_roster(plugin, "whitelist list", rcon, target_is_current=target_is_current)
     if result["state"] == server_card.STATE_OK and not result["players"]:
         result.update(_status(server_card.STATE_EMPTY, "白名单暂无玩家", result["raw"]))
     return result
@@ -534,10 +608,10 @@ def _ip_bans(plugin) -> tuple[list | None, str]:
     return records, ""
 
 
-async def _append_ip_bans(plugin, result: dict) -> None:
+async def _append_ip_bans(plugin, result: dict, rcon=None, *, remote=False, target_is_current=None) -> None:
     """把 IP 封禁名单并进 `get_bans` 的结果。以文件为准，回包只作交叉验证。"""
-    listed = await _read_roster(plugin, "banlist ips")
-    records, detail_note = _ip_bans(plugin)
+    listed = await _read_roster(plugin, "banlist ips", rcon, audit_scope=remote, target_is_current=target_is_current)
+    records, detail_note = (None, "") if remote else _ip_bans(plugin)
     _verify_glued_roster(listed, records)
     result["ip_readback"] = listed
     from_reply = list(listed.get("players") or [])
@@ -597,10 +671,30 @@ async def _append_ip_bans(plugin, result: dict) -> None:
         result["ip_note"] = detail_note
 
 
-async def get_bans(plugin) -> dict:
+def unavailable_bans(note: str) -> dict:
+    status = _status(server_card.STATE_UNREACHABLE, note, "")
+    return {**status, "items": [], "boundary_confirmed": False,
+            "ip_readback": {**status, "players": [], "boundary_confirmed": False},
+            "batch": {"limit": BATCH_UNBAN_LIMIT, "players": False, "ips": False}}
+
+
+async def get_bans(plugin, rcon=None, *, target_is_current=None) -> dict:
     """封禁名单 = 玩家封禁 + IP 封禁（v0.28.0 起两者并列，用 `kind` 区分）。"""
-    result = await _player_bans(plugin)
-    await _append_ip_bans(plugin, result)
+    remote = strict_bool(plugin._cfg("remote_rcon_mode", False), False, key="remote_rcon_mode")
+    if rcon is None:
+        try:
+            rcon = await plugin._get_rcon()
+        except Exception as exc:  # 与名单读取相同，连接配置错误也保留失败状态。
+            return unavailable_bans(str(exc) or type(exc).__name__)
+    result = await _player_bans(plugin, rcon, remote=remote, target_is_current=target_is_current)
+    await _append_ip_bans(plugin, result, rcon, remote=remote, target_is_current=target_is_current)
+    result["batch"] = {
+        "limit": BATCH_UNBAN_LIMIT,
+        "players": _confirmed_ban_roster(result),
+        "ips": _confirmed_ban_roster(result["ip_readback"]),
+    }
+    if remote:
+        await _fill_remote_ban_details(result)
     return result
 
 
@@ -623,7 +717,7 @@ def _remote_unverified_hint(plugin, listed: dict, filename: str) -> str:
     return f"当前为异地 RCON 模式：读不到本机 {filename}，回包无法核对（原文见下）"
 
 
-async def _player_bans(plugin) -> dict:
+async def _player_bans(plugin, rcon, *, remote=False, target_is_current=None) -> dict:
     """封禁名单：RCON 的 ``banlist`` 为准，``banned-players.json`` 只补详情。
 
     v0.26.1（2026-11-17 现场发现）：RCON 回包**多条封禁粘连**时
@@ -635,12 +729,14 @@ async def _player_bans(plugin) -> dict:
     文件是确定性数据（不需要猜边界），因此每一条都能单独解封；
     仅在文件和完整回包逐条一致时确认回包，其他情况保留原回包状态。
     """
-    listed = await _read_roster(plugin, "banlist players")
-    details, detail_note = _ban_details(plugin)
+    listed = await _read_roster(plugin, "banlist players", rcon, audit_scope=remote, target_is_current=target_is_current)
+    details, detail_note = (None, "") if remote else _ban_details(plugin)
     _verify_glued_roster(listed, details.values() if details is not None else None)
-    result = {key: listed[key] for key in ("state", "state_label", "note", "raw")}
+    result = {key: listed[key] for key in ("state", "state_label", "note", "raw", "boundary_confirmed")}
     result.update(items=[], detail_note=detail_note, mismatch_count=0,
                   roster_source=listed.get("roster_source", "banlist players"))
+    if remote:
+        result["_audit_scope"] = listed.get("_audit_scope")
 
     if listed["state"] == server_card.STATE_OK:
         names = list(listed["players"])
@@ -681,7 +777,7 @@ async def _player_bans(plugin) -> dict:
     if listed["state"] == server_card.STATE_EMPTY and details is not None:
         result["state"] = server_card.STATE_EMPTY
         result["state_label"] = server_card.STATE_LABEL[server_card.STATE_EMPTY]
-    if not result["detail_note"] and any(not item["detail_available"] for item in result["items"]):
+    if not remote and not result["detail_note"] and any(not item["detail_available"] for item in result["items"]):
         result["detail_note"] = "未知（文件中缺少对应的玩家记录）"
     return result
 
@@ -690,6 +786,15 @@ def _audit_path() -> Path:
     from astrbot.api.star import StarTools
 
     return Path(StarTools.get_data_dir("astrbot_plugin_Scintilla_MC_Server_Control")) / "player_audit.jsonl"
+
+
+def _rcon_audit_scope(rcon) -> str | None:
+    """将操作历史限定到实际使用的 RCON 连接地址。"""
+    host, port = getattr(rcon, "host", None), getattr(rcon, "port", None)
+    if not isinstance(host, str) or not host or type(port) is not int or not 1 <= port <= 65535:
+        return None
+    endpoint = json.dumps([host, port]).encode("utf-8")
+    return hashlib.sha256(endpoint).hexdigest()
 
 
 def _audit_target(row: dict) -> tuple[str, str]:
@@ -707,7 +812,7 @@ def _audit_target(row: dict) -> tuple[str, str]:
     return _redact(player), _redact(command)
 
 
-def _write_audit(stream, actor: str, result: dict) -> None:
+def _write_audit(stream, actor: str, result: dict, *, rcon=None) -> None:
     ts = datetime.now().astimezone().isoformat(timespec="seconds")
     actor = _redact(actor)
     if "mode" in result:
@@ -733,8 +838,13 @@ def _write_audit(stream, actor: str, result: dict) -> None:
             "confirmed": result["confirmed"],
             "raw_excerpt": _redact(result["raw"])[:200],
         }
+        if result["action"] in _BAN_AUDIT_ACTIONS and (scope := _rcon_audit_scope(rcon)):
+            record["rcon_scope"] = scope
         if "ip_matches" in result:
             record["ip_matches"] = result["ip_matches"]
+        if "batch_kind" in result:
+            record["params"] = {"kind": result["batch_kind"]}
+            record["target"] = player
         if "params" in result:
             record["params"] = {"value": _redact(result["params"]["value"])}
             if "rule" in result["params"]:
@@ -765,6 +875,114 @@ def _audit_lines_from_end(stream):
     yield b"".join(reversed(fragments))
 
 
+_BanAuditKey = tuple[str, str, str]
+
+
+@lru_cache(maxsize=4)
+def _find_ban_operations(path: Path, _revision: tuple, targets: frozenset[_BanAuditKey]) -> dict:
+    """从日志末尾取出各目标最近一条封禁或解封记录。"""
+    pending = set(targets)
+    operations = {}
+    with io.open(path, "rb") as stream:
+        for line in _audit_lines_from_end(stream):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            scope, target, action = row.get("rcon_scope"), row.get("player"), row.get("action")
+            if not isinstance(scope, str) or not isinstance(target, str) or not isinstance(action, str):
+                continue
+            if action not in _BAN_AUDIT_ACTIONS or row.get("state") == "not_run":
+                continue
+            kind = "ip" if action in _IP_ACTIONS else "player"
+            key = (scope, kind, target.casefold())
+            if key not in pending:
+                continue
+            pending.remove(key)
+            # 后续解封或结果未确认的动作结束旧记录与名单行的关联。
+            if action in ("ban", "ban_ip") and row.get("confirmed") is True and row.get("state") == "ok":
+                ts, actor, command = row.get("ts"), row.get("actor"), row.get("command")
+                if all(isinstance(value, str) and value for value in (ts, actor, command)):
+                    try:
+                        timestamp = datetime.fromisoformat(ts)
+                    except ValueError:
+                        timestamp = None
+                    parts = command.split(" ", 2)
+                    if (timestamp is not None and timestamp.utcoffset() is not None
+                            and len(parts) >= 2 and parts[:2] == [_WRITE_PREFIX[action], target]):
+                        operations[key] = {"ts": ts, "actor": _redact(actor),
+                                           "reason": _redact(parts[2]) if len(parts) == 3 else "",
+                                           "source": "本插件审计"}
+            if not pending:
+                break
+    return operations
+
+
+def _recent_ban_operations(targets: frozenset[_BanAuditKey]) -> dict:
+    path = _audit_path()
+    try:
+        stat = path.stat()
+        return _find_ban_operations(path, (stat.st_ino, stat.st_size, stat.st_mtime_ns), targets)
+    except FileNotFoundError:
+        return {}
+
+
+async def _fill_remote_ban_details(result: dict) -> None:
+    targets = {}
+    for kind, command, readback in (
+        ("player", "banlist players", result), ("ip", "banlist ips", result["ip_readback"]),
+    ):
+        scope = readback.pop("_audit_scope", None)
+        raw = server_card.strip_color_codes(readback["raw"]).strip()
+        if readback["state"] == server_card.STATE_UNRECOGNIZED and readback["boundary_confirmed"]:
+            for name, pattern in _BAN_FORMAT_HINTS:
+                if pattern.match(raw):
+                    readback.update(note=f"疑似 {name} 格式（未核验），已保留服务器原文", note_tone="warn")
+                    break
+
+        items = [item for item in result["items"] if item.get("kind", "player") == kind]
+        verified = _confirmed_ban_roster(readback)
+        if verified and len(items) > 1:
+            readback["show_raw"] = True
+        header = _MODERN_BANS.fullmatch(raw) if verified and len(items) == 1 else None
+        detail = _SINGLE_BAN_DETAIL.fullmatch(header[2]) if header and header[1] == "1" else None
+        for item in items:
+            reason = source = ""
+            if detail:
+                target = normalize_ip(detail[1]) if kind == "ip" else detail[1]
+                if target.casefold() == item["name"].casefold():
+                    source, reason = detail[2].strip(), detail[3].strip()
+            item.update(reason=reason or "—", source=source or "—", created="—", expires="—")
+            origin = f"服务端 {command}"
+            item["detail_sources"] = {
+                "name": origin,
+                "reason": origin if reason else "回包未提供可核对的单条原因",
+                "source": origin if source else "回包未提供可核对的单条署名",
+                "created": f"{command} 未提供封禁时间",
+                "expires": f"{command} 未提供到期时间",
+            }
+            item["detail_available"] = bool(reason or source)
+            item["audit_note"] = "本插件无可核验的操作记录"
+            if verified and scope:
+                targets[(scope, kind, item["name"].casefold())] = item
+
+    if not targets:
+        return
+    ok, operations = await run_blocking(_recent_ban_operations, frozenset(targets), what="读取封禁操作审计")
+    if not ok:
+        for item in targets.values():
+            item["audit_note"] = "本插件审计暂不可读"
+        return
+    for key, operation in operations.items():
+        item = targets[key]
+        item.pop("audit_note", None)
+        item["recent_operation"] = operation
+        if item["reason"] != "—" and operation["reason"] and _redact(item["reason"]) != operation["reason"]:
+            item["detail_conflict"] = "服务端理由与本插件历史操作不同，以服务端为准"
+
+
 def get_audit(limit: int = 20) -> list[dict]:
     count = min(max(limit, 1), _AUDIT_LIMIT)
     rows = []
@@ -789,6 +1007,10 @@ def get_audit(limit: int = 20) -> list[dict]:
                     record["params"] = {"value": _redact(params["value"])}
                     if isinstance(params.get("rule"), str):
                         record["params"]["rule"] = _redact(params["rule"])
+                if isinstance(params, dict) and isinstance(kind := params.get("kind"), str):
+                    if _BATCH_UNBAN_ACTIONS.get(kind) == row["action"]:
+                        record["params"] = {"kind": kind}
+                        record["target"] = record["player"]
                 matches = row.get("ip_matches")
                 if row["action"] == "ban_ip" and isinstance(matches, dict):
                     state, names = matches.get("state"), matches.get("players")
@@ -802,6 +1024,17 @@ def get_audit(limit: int = 20) -> list[dict]:
     except FileNotFoundError:
         pass
     return rows
+
+
+def _verify_ban_readback(plugin, readback: dict) -> None:
+    if readback["state"] != server_card.STATE_UNRECOGNIZED or readback.get("boundary_confirmed") is not True:
+        return
+    if readback["command"] == "banlist ips":
+        records, _ = _ip_bans(plugin)
+    else:
+        details, _ = _ban_details(plugin)
+        records = details.values() if details is not None else None
+    _verify_glued_roster(readback, records)
 
 
 async def _apply_action(plugin, result: dict, rcon=None, *, target_is_current=None) -> None:
@@ -829,14 +1062,8 @@ async def _apply_action(plugin, result: dict, rcon=None, *, target_is_current=No
         result.update(_status(state, note, reply.raw))
         return
 
-    if (readback["state"] == server_card.STATE_UNRECOGNIZED and readback.get("boundary_confirmed") is True
-            and (action in ("ban", "unban") or action in _IP_ACTIONS)):
-        if action in _IP_ACTIONS:
-            records, _ = _ip_bans(plugin)
-        else:
-            details, _ = _ban_details(plugin)
-            records = details.values() if details is not None else None
-        _verify_glued_roster(readback, records)
+    if action in ("ban", "unban") or action in _IP_ACTIONS:
+        _verify_ban_readback(plugin, readback)
     if readback["state"] not in (server_card.STATE_OK, server_card.STATE_EMPTY):
         result.update(_status(readback["state"], f"已发出但未确认：{readback['note']}", reply.raw))
         return
@@ -860,46 +1087,203 @@ async def _apply_action(plugin, result: dict, rcon=None, *, target_is_current=No
     result.update(_status(server_card.STATE_OK, note, reply.raw), ok=True, confirmed=True)
 
 
+def _confirmed_ban_roster(listed: dict) -> bool:
+    return listed.get("boundary_confirmed") is True and listed["state"] in (server_card.STATE_OK, server_card.STATE_EMPTY)
+
+
+async def _read_batch_bans(plugin, kind, rcon) -> dict:
+    listed = await _read_roster(plugin, _READBACK_COMMAND[_BATCH_UNBAN_ACTIONS[kind]], rcon)
+    _verify_ban_readback(plugin, listed)
+    return listed
+
+
+def _ban_members(listed: dict) -> set[str]:
+    return {name.casefold() for name in listed["players"]}
+
+
+async def preview_ban_batch(plugin, kind, targets: dict[str, str], rcon) -> dict:
+    listed = await _read_batch_bans(plugin, kind, rcon)
+    if not _confirmed_ban_roster(listed):
+        return {"ok": False, "error": "封禁名单不可读，暂不可批量解封。" + listed["note"],
+                "state": listed["state"], "raw_excerpt": _redact(listed["raw"])[:200]}
+    members = _ban_members(listed)
+    return {"ok": True, "commands": [command for name, command in targets.items() if name.casefold() in members],
+            "skipped": [{"name": name, "why": _BATCH_ABSENT} for name in targets if name.casefold() not in members]}
+
+
+def _batch_skip(result: dict, note: str) -> None:
+    result.update(state="skipped", state_label="已跳过", note=note, ok=False, confirmed=False)
+
+
+def _batch_not_run(result: dict, note: str) -> None:
+    result.update(state="not_run", state_label="未执行", note=note, ok=False, confirmed=False)
+
+
+async def _apply_batch_unban(plugin, result: dict, rcon, *, planned: bool, target_is_current) -> None:
+    if not target_is_current():
+        result.update(_status(server_card.STATE_UNREACHABLE, STALE_TARGET_NOTE, ""))
+        return
+    if not planned:
+        _batch_skip(result, "预览时" + _BATCH_ABSENT)
+        return
+
+    listed = await _read_batch_bans(plugin, result["batch_kind"], rcon)
+    if not target_is_current():
+        result.update(_status(server_card.STATE_UNREACHABLE, STALE_TARGET_NOTE, ""))
+        return
+    if not _confirmed_ban_roster(listed):
+        state = listed["state"]
+        if state in (server_card.STATE_OK, server_card.STATE_EMPTY):
+            state = server_card.STATE_UNRECOGNIZED
+        result.update(_status(state, "封禁名单未核实，本条未发送。" + listed["note"], listed["raw"]))
+        return
+    name = result["player"].casefold()
+    if name not in _ban_members(listed):
+        _batch_skip(result, _BATCH_ABSENT)
+        return
+
+    result["_write_started"] = True
+    await _apply_action(plugin, result, rcon, target_is_current=target_is_current)
+    # 名单可能在发命令前一刻被其他管理员改动。只有明确的服务端回包加上完整回读才按跳过记。
+    readback = result["readback"]
+    if readback and server_card.strip_color_codes(result["raw"]).strip() == _ALREADY_UNBANNED[result["action"]]:
+        _verify_ban_readback(plugin, readback)
+        if _confirmed_ban_roster(readback) and name not in _ban_members(readback):
+            _batch_skip(result, _BATCH_ABSENT)
+
+
+def _player_action_lock(plugin):
+    lock = getattr(plugin, "_player_admin_lock", None)
+    if lock is None:
+        lock = plugin._player_admin_lock = asyncio.Lock()
+    return lock
+
+
+def _action_result(action, player, command) -> dict:
+    return {
+        "action": action, "player": player, "command": command, "confirmed": False,
+        "ok": False, "readback": None,
+        **_status(server_card.STATE_UNRECOGNIZED, "", ""),
+    }
+
+
 async def run_action(
     plugin, action, player, reason="", *, actor="webui", expected_command=None,
     rcon=None, target_is_current=None,
 ) -> dict:
     """在同一条 RCON 连接上执行、回读并记录审计。"""
-    lock = getattr(plugin, "_player_admin_lock", None)
-    if lock is None:
-        lock = plugin._player_admin_lock = asyncio.Lock()
-    async with lock:
+    async with _player_action_lock(plugin):
         command = build_command(action, player, reason, plugin._resolve_version_info())
         if expected_command is not None and expected_command != command:
             raise ValueError("服务端能力或命令已变化，请重新预览")
-        result = {
-            "action": action, "player": player, "command": command, "confirmed": False,
-            "ok": False, "readback": None,
-            **_status(server_card.STATE_UNRECOGNIZED, "", ""),
-        }
-        try:
-            audit = io.open(_audit_path(), "a", encoding="utf-8", newline="\n")
-        except OSError:
-            result.update(_status(server_card.STATE_UNRECOGNIZED, "审计文件不可写，操作未发送", ""))
-            return result
-        try:
-            if action == "ban_ip":
+        result = _action_result(action, player, command)
+        return await _run_audited_action(plugin, result, actor, rcon, target_is_current=target_is_current)
+
+
+async def _run_audited_action(plugin, result, actor, rcon, *, target_is_current, batch_planned=None) -> dict:
+    try:
+        audit = io.open(_audit_path(), "a", encoding="utf-8", newline="\n")
+    except OSError:
+        result.update(_status(server_card.STATE_UNRECOGNIZED, "审计文件不可写，操作未发送", ""))
+        return result
+    try:
+        if batch_planned is not None:
+            await _apply_batch_unban(plugin, result, rcon, planned=batch_planned, target_is_current=target_is_current)
+        else:
+            if result["action"] == "ban_ip":
                 result["ip_matches"] = {"state": "unavailable", "players": []}
                 try:
                     result["ip_matches"] = await asyncio.wait_for(
-                        _snapshot_ip_matches(plugin, normalize_ip(player), rcon), timeout=8,
+                        _snapshot_ip_matches(plugin, normalize_ip(result["player"]), rcon), timeout=8,
                     )
                 except (asyncio.TimeoutError, OSError):
                     pass  # 关联未能完成，继续封禁并记录「无法核对」。
             await _apply_action(plugin, result, rcon, target_is_current=target_is_current)
-        except asyncio.CancelledError:
+    except asyncio.CancelledError:
+        if batch_planned is not None and not result.get("_write_started"):
+            _batch_not_run(result, "请求中断，本条未发送")
+        else:
             result.update(_status(server_card.STATE_UNREACHABLE, "请求中断，操作结果未确认", result["raw"]))
-            raise
+        raise
+    finally:
+        try:
+            with audit:
+                _write_audit(audit, actor, result, rcon=rcon)
+        except OSError:
+            result["audit_recorded"] = False
+            result["note"] = f"{result['note']}；审计记录写入失败"
+    return result
+
+
+def _batch_receipt(result: dict) -> dict:
+    readback = result["readback"] or {}
+    return {"name": result["player"], "state": result["state"], "state_label": result["state_label"],
+            "note": result["note"], "confirmed": result["confirmed"],
+            "raw_excerpt": _redact(result["raw"])[:200],
+            "readback_excerpt": _redact(readback.get("raw", ""))[:200]}
+
+
+def _audit_batch_not_started(rows: list[dict], actor: str, rcon) -> None:
+    written = 0
+    try:
+        with io.open(_audit_path(), "a", encoding="utf-8", newline="\n") as stream:
+            for row in rows:
+                _write_audit(stream, actor, row, rcon=rcon)
+                written += 1
+    except OSError:
+        for row in rows[written:]:
+            row["note"] += "。审计记录写入失败"
+
+
+async def run_ban_batch(plugin, kind, targets: dict[str, str], commands: list[str], *, actor, rcon,
+                        target_is_current) -> dict:
+    planned = set(commands)
+    results = []
+    exhausted = False
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + _BATCH_BASE_TIMEOUT + _BATCH_TIMEOUT_PER_TARGET * len(targets)
+    lock = _player_action_lock(plugin)
+    try:
+        async with asyncio.timeout_at(deadline):
+            await lock.acquire()
+    except TimeoutError:
+        exhausted = True
+    else:
+        try:
+            if not target_is_current():
+                return {"ok": False, "error": STALE_TARGET_NOTE}
+            for name, command in targets.items():
+                if loop.time() >= deadline:
+                    exhausted = True
+                    break
+                result = _action_result(_BATCH_UNBAN_ACTIONS[kind], name, command)
+                result["batch_kind"] = kind
+                budget = asyncio.timeout_at(deadline)
+                try:
+                    async with budget:
+                        await _run_audited_action(plugin, result, actor, rcon, target_is_current=target_is_current,
+                                                  batch_planned=command in planned)
+                except TimeoutError:
+                    if not budget.expired():
+                        raise
+                    exhausted = True
+                    result["note"] = f"{_BATCH_TIMEOUT_NOTE}。{result['note']}"
+                results.append(_batch_receipt(result))
+                # 到期时也完成本条间隔，下一批仍按顺序进入同一把锁。
+                await asyncio.sleep(BATCH_UNBAN_INTERVAL)
+                if exhausted:
+                    break
         finally:
-            try:
-                with audit:
-                    _write_audit(audit, actor, result)
-            except OSError:
-                result["audit_recorded"] = False
-                result["note"] = f"{result['note']}；审计记录写入失败"
-        return result
+            lock.release()
+    if exhausted:
+        unsent = []
+        for name, command in list(targets.items())[len(results):]:
+            row = _action_result(_BATCH_UNBAN_ACTIONS[kind], name, command)
+            row["batch_kind"] = kind
+            _batch_not_run(row, f"{_BATCH_TIMEOUT_NOTE}，本条未发送")
+            unsent.append(row)
+        if unsent:
+            _audit_batch_not_started(unsent, actor, rcon)
+            results.extend(_batch_receipt(row) for row in unsent)
+        return {"ok": True, "results": results, "budget_exhausted": True}
+    return {"ok": True, "results": results}

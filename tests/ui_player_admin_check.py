@@ -34,6 +34,12 @@ class Scenario:
         self.bans = {"state": "ok", "items": [dict(BAN)]}
         self.whitelist = {"state": "empty", "players": []}
         self.posts = []
+        self.batch_posts = []
+        self.ban_reads = 0
+        self.batch_rows = {}
+        self.batch_stamps = {}
+        self.roster_stamp = "current-target"
+        self.exhausted_group = None
         self.ip_searches = []
         self.ip_search_result = {}
         self.audits = []
@@ -116,8 +122,26 @@ class Scenario:
             route_obj.fulfill(status=403, content_type="application/json",
                               body=json.dumps({"ok": False, "error": "仅管理员可操作"}))
         elif endpoint == "player/bans":
+            self.ban_reads += 1
             fulfill(route_obj, {"ok": True, "authorized": True, "online": self.online,
-                                "whitelist": self.whitelist, **self.bans})
+                                "whitelist": self.whitelist, "target_stamp": self.roster_stamp,
+                                "batch": {"limit": 50, "players": True, "ips": True}, **self.bans})
+        elif endpoint == "player/bans/batch":
+            body = route_obj.request.post_data_json
+            self.batch_posts.append(body)
+            if body.get("target_stamp") != self.roster_stamp:
+                return fulfill(route_obj, {"ok": False, "refresh_required": True, "error": "名单已过期，请刷新"})
+            kind, names = body["kind"], body["names"]
+            prefix = "pardon-ip" if kind == "ips" else "pardon"
+            commands = [f"{prefix} {name}" for name in names]
+            token = "preview:" + kind + ":" + ",".join(names)
+            if body.get("preview"):
+                fulfill(route_obj, {"ok": True, "commands": commands, "preview_token": token, "skipped": [],
+                                    "target_stamp": self.batch_stamps.get(kind, self.roster_stamp)})
+            else:
+                results = [{"name": name, "state": "ok", "confirmed": True, "note": "已回读确认",
+                            **self.batch_rows.get(name, {})} for name in names]
+                fulfill(route_obj, {"ok": True, "results": results, "budget_exhausted": kind == self.exhausted_group})
         elif endpoint == "player/ip/search":
             self.ip_searches.append(route_obj.request.post_data_json)
             fulfill(route_obj, {"ok": True, "details": self.ip_search_result})
@@ -127,6 +151,8 @@ class Scenario:
         elif endpoint == "player/action":
             body = route_obj.request.post_data_json
             self.posts.append(body)
+            if "target_stamp" in body and body["target_stamp"] != self.roster_stamp:
+                return fulfill(route_obj, {"ok": False, "refresh_required": True, "error": "名单已过期，请刷新"})
             action, player = body["action"], body["player"]
             prefix = {"unban": "pardon", "ban_ip": "ban-ip",
                       "whitelist_add": "whitelist add", "whitelist_remove": "whitelist remove"}.get(action, action)
@@ -774,6 +800,172 @@ def check_invalid_ip_bans(scenario):
     print("[PASS] P21 合法 IP 可解封，异常 IP 保留原文、灰色说明、无按钮并转义显示")
 
 
+def check_ban_batch(scenario):
+    names = ["First", "Second", "Third", IPV4, IPV6, "OtherPage"]
+    scenario.bans["items"] = [{**BAN, "name": name, "kind": "ip" if name in (IPV4, IPV6) else "player"}
+                              for name in names]
+    scenario.batch_rows = {
+        "Second": {"state": "ok", "confirmed": False, "note": "仅收到写入回包"},
+        "Third": {"state": "unrecognized", "confirmed": False, "state_label": "回执认不出",
+                  "note": "请核对回执", "raw_excerpt": "<b> unfamiliar </b>"},
+        IPV6: {"state": "skipped", "confirmed": False, "state_label": "已跳过", "note": "已不在名单"},
+    }
+    scenario.open()
+    page = scenario.page
+    all_box = page.get_by_role("checkbox", name="全选本页")
+    first = page.get_by_role("checkbox", name="选择 First", exact=True)
+    start = page.get_by_role("button", name="批量解封", exact=True)
+    count = page.locator("#sv_ban_batch_count")
+    dialog = page.locator("#sv_ban_batch_dialog")
+    confirm = dialog.get_by_role("button", name="确认解封")
+    first.check()
+    expect(count).to_have_text("已选 1 条")
+    assert all_box.evaluate("node => node.indeterminate")
+    all_box.click()
+    assert count.inner_text() == "已选 5 条", "B1 全选只能选当前页"
+    expect(page.locator("#sv_ban_rows input:checked")).to_have_count(5)
+    start.click()
+    expect(confirm).to_be_enabled()
+    expect(dialog).to_contain_text("pardon First")
+    expect(dialog).to_contain_text(f"pardon-ip {IPV4}")
+    assert ["OtherPage"] not in [post["names"] for post in scenario.batch_posts], "B1 预览不可带上一页之外的名字"
+    page.locator("#sv_ban_next").evaluate("button => button.click()")
+    confirm.click()
+    expect(dialog).to_contain_text("所选记录已变化")
+    assert all(post["preview"] for post in scenario.batch_posts), "B1 翻页后必须拒绝旧选择的确认"
+    dialog.get_by_role("button", name="取消").click()
+    expect(count).to_have_text("已选 0 条")
+    expect(start).to_be_disabled()
+    expect(page.get_by_role("checkbox", name="选择 OtherPage")).not_to_be_checked()
+
+    page.get_by_role("button", name="上一页").click()
+    all_box.click()
+    start.click()
+    expect(confirm).to_be_enabled()
+    previous_reads = scenario.ban_reads
+    confirm.click()
+    expect(dialog).to_be_hidden()
+    expect(count).to_have_text("已选 0 条")
+    assert scenario.ban_reads == previous_reads + 1, "B1 批量完成后只刷新一次名单"
+    writes = [post for post in scenario.batch_posts if not post["preview"]]
+    assert [(post["kind"], post["names"]) for post in writes] == [
+        ("players", names[:3]), ("ips", names[3:5]),
+    ], "B1 只提交本页并分别处理玩家与 IP"
+    for post in writes:
+        kind, names_in_kind = post["kind"], post["names"]
+        assert post["preview_token"] == "preview:" + kind + ":" + ",".join(names_in_kind)
+        assert post["commands"] == [("pardon-ip " if kind == "ips" else "pardon ") + name for name in names_in_kind]
+
+    result = page.locator("#sv_ban_batch_result")
+    first_result = result.locator(".ban-batch-receipt").filter(has_text="First")
+    second_result = result.locator(".ban-batch-receipt").filter(has_text="Second")
+    third_result = result.locator(".ban-batch-receipt").filter(has_text="Third")
+    expect(first_result.locator(".badge")).to_have_text("已确认")
+    assert second_result.locator(".badge").inner_text() == "未回读", "B7 未回读不许标已确认"
+    expect(third_result).to_have_class(re.compile(r"pending"))
+    expect(third_result).to_contain_text("<b> unfamiliar </b>")
+    assert third_result.locator(".bc-out b").count() == 1
+    expect(result.locator(".ban-batch-receipt").filter(has_text=IPV6).locator(".badge")).to_have_text("已跳过")
+    print("[PASS] B1、B7 本页选择隔离、混合类型分别确认、逐条回执和一次刷新")
+
+
+def check_ban_batch_targets_match(scenario):
+    scenario.bans["items"].append({**BAN, "name": IPV4, "kind": "ip"})
+    scenario.batch_stamps = {"ips": "new-target"}
+    scenario.open()
+    page = scenario.page
+    page.get_by_role("checkbox", name="全选本页").check()
+    page.get_by_role("button", name="批量解封", exact=True).click()
+    dialog = page.locator("#sv_ban_batch_dialog")
+    expect(dialog, "B3 两组预览目标不一致时必须暂停确认").to_contain_text("RCON 目标已变化")
+    expect(dialog.get_by_role("button", name="确认解封")).to_be_disabled()
+    assert all(post["preview"] for post in scenario.batch_posts)
+
+
+def check_release_bans(scenario):
+    scenario.bans["items"].append({**BAN, "name": IPV4, "kind": "ip"})
+    scenario.open()
+    page = scenario.page
+    all_box = page.get_by_role("checkbox", name="全选本页")
+    start = page.get_by_role("button", name="批量解封", exact=True)
+    dialog = page.locator("#sv_ban_batch_dialog")
+    confirm = dialog.get_by_role("button", name="确认解封")
+
+    scenario.roster_stamp = "changed-target"
+    all_box.check()
+    start.click()
+    expect(dialog).to_contain_text("名单已过期，请刷新")
+    expect(confirm).to_be_disabled()
+    expect(page.locator("#sv_ban_batch_count")).to_have_text("已选 0 条")
+    assert scenario.batch_posts[0]["target_stamp"] == "current-target"
+    assert all(post["preview"] for post in scenario.batch_posts)
+    dialog.get_by_role("button", name="取消").click()
+    expect(all_box).to_be_disabled()
+
+    scenario.refresh()
+    scenario.roster_stamp = "next-target"
+    page.locator('#sv_ban_rows button[data-action="unban"]').click()
+    expect(page.locator("#player_preview_error")).to_have_text("名单已过期，请刷新")
+    expect(page.locator("#player_confirm")).to_be_disabled()
+    assert scenario.posts[-1]["target_stamp"] == "changed-target"
+    page.locator("#player_cancel").click()
+
+    scenario.refresh()
+    scenario.exhausted_group = "players"
+    scenario.batch_rows["Steve"] = {"state": "not_run", "confirmed": False, "state_label": "未执行",
+                                    "note": "已达到批量解封等待上限，本条未发送"}
+    all_box.check()
+    start.click()
+    expect(confirm).to_be_enabled()
+    confirm.click()
+    expect(dialog).to_be_hidden()
+    writes = [post for post in scenario.batch_posts if not post["preview"]]
+    assert [post["kind"] for post in writes] == ["players"], "F7 一组超时后不得提交剩余组"
+    assert writes[0]["target_stamp"] == "next-target"
+    result = page.locator("#sv_ban_batch_result")
+    expect(result.locator(".ban-batch-receipt .badge")).to_have_text(["未执行", "未执行"])
+    expect(result.locator(".ban-batch-receipt").filter(has_text=IPV4)).to_contain_text("本组未执行")
+
+
+def check_ban_batch_limit(scenario):
+    # 用较大的分页夹具触及客户端 50 条上限，产品分页仍为 5 条。
+    html = (PLUGIN_DIR / "pages" / "mc_control" / "index.html").read_text(encoding="utf-8")
+    assert "const BAN_PAGE_SIZE = 5;" in html
+    scenario.page.route(PAGE_URL, lambda route: route.fulfill(
+        content_type="text/html", body=html.replace("const BAN_PAGE_SIZE = 5;", "const BAN_PAGE_SIZE = 55;", 1),
+    ))
+    scenario.bans["items"] = [{**BAN, "name": f"Batch{i:02d}"} for i in range(51)]
+    scenario.open()
+    page = scenario.page
+    expect(page.locator("#sv_ban_rows input[type=checkbox]")).to_have_count(51)
+    page.get_by_role("checkbox", name="全选本页").click()
+    assert "请分片，本页最多 50 条" in page.locator("#sv_ban_batch_hint").inner_text(), "B5 本页超限必须在浏览器拦截"
+    expect(page.get_by_role("button", name="批量解封", exact=True)).to_be_disabled()
+    assert not scenario.batch_posts
+
+
+def check_ban_batch_availability(scenario):
+    scenario.online = {"state": "empty", "players": [], "online": 0}
+    scenario.bans["batch"] = {"limit": 50, "players": False, "ips": False}
+    scenario.open()
+    page = scenario.page
+    start = page.get_by_role("button", name="批量解封", exact=True)
+    all_box = page.get_by_role("checkbox", name="全选本页")
+    expect(start).to_be_disabled()
+    assert all_box.is_disabled(), "B8 名单不可读必须暂停批量选择"
+    expect(page.locator("#sv_ban_batch_hint")).to_have_text("封禁名单不可读，暂不可批量解封")
+    expect(page.get_by_role("checkbox", name="选择 Steve")).to_be_disabled()
+    scenario.bans["batch"]["players"] = True
+    scenario.refresh()
+    all_box.check()
+    expect(start).to_be_enabled()
+    scenario.authorized = False
+    scenario.refresh()
+    assert page.locator("#sv_ban_batch_bar button, #sv_ban_card input[type=checkbox]").count() == 0, \
+        "B6 只读视图不得渲染批量勾选与按钮"
+    assert not scenario.batch_posts
+
+
 def check_long_ban_list(scenario):
     scenario.online = {**ONLINE_OK, "ips": {"Alex": IPV4}}
     address, malformed = "198.51.100.42", "198.51.100.0/24"
@@ -1135,6 +1327,43 @@ def check_player_avatars(scenario):
     print("[PASS] AV6–AV19 Minotar 真皮肤与占位图、升版缓存、只读名单和非法名字")
 
 
+def check_remote_ban_details(scenario):
+    stamp = "2026-12-01T19:57:32+08:00"
+    scenario.bans = {
+        "state": "ok", "items": [{
+            "name": "MatrixAlpha", "reason": "服务端理由", "source": "Rcon", "created": "—", "expires": "—",
+            "detail_sources": {"name": "服务端 banlist players", "reason": "服务端 banlist players",
+                               "source": "服务端 banlist players", "created": "命令未提供封禁时间",
+                               "expires": "命令未提供到期时间"},
+            "recent_operation": {"ts": stamp, "actor": "dashboard-owner", "reason": "此前的理由",
+                                 "source": "本插件审计"},
+            "detail_conflict": "服务端理由与本插件历史操作不同，以服务端为准",
+        }],
+        "ip_readback": {"state": "empty", "state_label": "名单为空", "note": "IP 封禁名单为空",
+                        "raw": "There are 0 total banned IP addresses:"},
+    }
+    scenario.open()
+    page = scenario.page
+    card = page.locator("#sv_ban_card")
+    row = card.locator(".player-row")
+    fields = row.locator(".player-ban-info > span")
+    assert "服务端理由" in fields.nth(0).inner_text() and "服务端 banlist players" in fields.nth(0).inner_text()
+    assert "—" in fields.nth(1).inner_text() and stamp not in fields.nth(1).inner_text(), \
+        "V50 审计时间不得冒充封禁时间"
+    assert "服务端署名" in fields.nth(2).inner_text() and "Rcon" in fields.nth(2).inner_text()
+    assert "—" in fields.nth(3).inner_text() and "命令未提供到期时间" in fields.nth(3).inner_text()
+    history = row.locator(".player-ban-history").inner_text()
+    assert all(text in history for text in ("本插件最近确认操作", stamp, "dashboard-owner", "本插件审计",
+                                             "此前的理由", "以服务端为准")), "V50 审计字段须标来源及冲突"
+    assert "IP 封禁名单为空" in card.inner_text(), "V50 旧版 IP 空名单必须显示明确的空状态"
+
+    raw = "There are 2 ban(s):MatrixAlpha was banned by Rcon: firstMatrixBeta was banned by Rcon: second"
+    scenario.bans = {"state": "unrecognized", "state_label": "回执认不出", "raw": raw, "items": []}
+    scenario.refresh()
+    assert raw in card.inner_text() and card.locator(".player-row").count() == 0, "V50 黏连回包只显示原文"
+    print("[PASS] V50 异地封禁详情按来源展示，旧版空名单与黏连回包保留各自状态")
+
+
 CASES = {"P1": check_four_states, "P6": check_permission, "P8": check_disabled,
          "F4": check_unconfirmed_online,
          "P9": check_no_ip, "P10": check_rejection, "P11": check_ban_rendering, "P12": check_unban,
@@ -1145,7 +1374,9 @@ CASES = {"P1": check_four_states, "P6": check_permission, "P8": check_disabled,
          "P21": check_invalid_ip_bans, "P23": check_workflow_single_writer, "P24": check_workflow_history,
          "P25": check_ip_ban_audit,
          "R5": check_long_ban_list, "J5": check_remote_ip_search, "J7": check_ip_search_details,
-         "AV6": check_player_avatars}
+         "AV6": check_player_avatars,
+         "B1": check_ban_batch, "B3": check_ban_batch_targets_match, "B5": check_ban_batch_limit,
+         "B8": check_ban_batch_availability, "V50": check_remote_ban_details, "F7": check_release_bans}
 
 
 def main(args):

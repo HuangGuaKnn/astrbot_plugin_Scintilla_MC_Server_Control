@@ -114,8 +114,11 @@ class RcContracts(unittest.IsolatedAsyncioTestCase):
         parser.feed(html)
         self.assertFalse([key for key, count in parser.ids.items() if count > 1])
         refs = set(re.findall(r"""\$\(\s*["']([\w:-]+)["']\s*\)""", html))
-        # 两个历史 ID 在预设的条件模板里生成，引用点有存在性保护。
-        dynamic = {"pre_notice_on", "rn_in"}
+        # 这些控件在条件模板中生成。批量控件只在管理员名单或批量确认窗内创建。
+        dynamic = {
+            "pre_notice_on", "rn_in", "sv_ban_batch_all", "sv_ban_batch_start", "sv_ban_batch_count",
+            "sv_ban_batch_hint", "sv_ban_batch_cancel", "sv_ban_batch_confirm",
+        }
         self.assertTrue(all(re.search(rf'id=["\']{element}["\']', html) for element in dynamic))
         self.assertEqual(refs - parser.ids.keys() - dynamic, set(), "R3 新增了悬空的字面 DOM 引用")
 

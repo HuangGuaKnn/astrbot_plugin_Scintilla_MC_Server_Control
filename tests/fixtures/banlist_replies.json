@@ -1,0 +1,124 @@
+{
+  "1.7.10-forge": {
+    "multiple": {
+      "banlist players": "There are 2 total banned players:MatrixAlpha and MatrixBeta",
+      "banlist ips": "There are 2 total banned IP addresses:192.0.2.7 and 198.51.100.9"
+    },
+    "single": {
+      "banlist players": "There are 1 total banned players:MatrixAlpha",
+      "banlist ips": "There are 1 total banned IP addresses:192.0.2.7"
+    },
+    "empty": {
+      "banlist players": "There are 0 total banned players:",
+      "banlist ips": "There are 0 total banned IP addresses:"
+    }
+  },
+  "1.12.2-forge": {
+    "multiple": {
+      "banlist players": "There are 2 total banned players:MatrixAlpha and MatrixBeta",
+      "banlist ips": "There are 2 total banned IP addresses:192.0.2.7 and 198.51.100.9"
+    },
+    "single": {
+      "banlist players": "There are 1 total banned players:MatrixAlpha",
+      "banlist ips": "There are 1 total banned IP addresses:192.0.2.7"
+    },
+    "empty": {
+      "banlist players": "There are 0 total banned players:",
+      "banlist ips": "There are 0 total banned IP addresses:"
+    }
+  },
+  "1.13.2-vanilla": {
+    "multiple": {
+      "banlist players": "There are 2 bans:MatrixAlpha was banned by ProbeConsole: Evidence: sample oneMatrixBeta was banned by ProbeAdmin: Review pending.",
+      "banlist ips": "There are 2 bans:192.0.2.7 was banned by ProbeProxy: IP evidence: one198.51.100.9 was banned by ProbeConsole: IP evidence two."
+    },
+    "single": {
+      "banlist players": "There are 1 bans:MatrixAlpha was banned by ProbeConsole: Evidence: sample one",
+      "banlist ips": "There are 1 bans:192.0.2.7 was banned by ProbeProxy: IP evidence: one"
+    },
+    "empty": {
+      "banlist players": "There are no bans",
+      "banlist ips": "There are no bans"
+    }
+  },
+  "1.16.5-forge": {
+    "multiple": {
+      "banlist players": "There are 2 bans:\nMatrixAlpha was banned by ProbeConsole: Evidence: sample one\nMatrixBeta was banned by ProbeAdmin: Review pending.\n",
+      "banlist ips": "There are 2 bans:\n192.0.2.7 was banned by ProbeProxy: IP evidence: one\n198.51.100.9 was banned by ProbeConsole: IP evidence two.\n"
+    },
+    "single": {
+      "banlist players": "There are 1 bans:\nMatrixAlpha was banned by ProbeConsole: Evidence: sample one\n",
+      "banlist ips": "There are 1 bans:\n192.0.2.7 was banned by ProbeProxy: IP evidence: one\n"
+    },
+    "empty": {
+      "banlist players": "There are no bans\n",
+      "banlist ips": "There are no bans\n"
+    }
+  },
+  "1.16.5-vanilla-control": {
+    "multiple": {
+      "banlist players": "There are 2 bans:MatrixAlpha was banned by ProbeConsole: Evidence: sample oneMatrixBeta was banned by ProbeAdmin: Review pending.",
+      "banlist ips": "There are 2 bans:192.0.2.7 was banned by ProbeProxy: IP evidence: one198.51.100.9 was banned by ProbeConsole: IP evidence two."
+    },
+    "single": {
+      "banlist players": "There are 1 bans:MatrixAlpha was banned by ProbeConsole: Evidence: sample one",
+      "banlist ips": "There are 1 bans:192.0.2.7 was banned by ProbeProxy: IP evidence: one"
+    },
+    "empty": {
+      "banlist players": "There are no bans",
+      "banlist ips": "There are no bans"
+    }
+  },
+  "1.20.1-vanilla": {
+    "multiple": {
+      "banlist players": "There are 2 ban(s):MatrixAlpha was banned by ProbeConsole: Evidence: sample oneMatrixBeta was banned by ProbeAdmin: Review pending.",
+      "banlist ips": "There are 2 ban(s):192.0.2.7 was banned by ProbeProxy: IP evidence: one198.51.100.9 was banned by ProbeConsole: IP evidence two."
+    },
+    "single": {
+      "banlist players": "There are 1 ban(s):MatrixAlpha was banned by ProbeConsole: Evidence: sample one",
+      "banlist ips": "There are 1 ban(s):192.0.2.7 was banned by ProbeProxy: IP evidence: one"
+    },
+    "empty": {
+      "banlist players": "There are no bans",
+      "banlist ips": "There are no bans"
+    }
+  },
+  "1.21.11-vanilla": {
+    "multiple": {
+      "banlist players": "There are 2 ban(s):MatrixAlpha was banned by ProbeConsole: Evidence: sample oneMatrixBeta was banned by ProbeAdmin: Review pending.",
+      "banlist ips": "There are 2 ban(s):192.0.2.7 was banned by ProbeProxy: IP evidence: one198.51.100.9 was banned by ProbeConsole: IP evidence two."
+    },
+    "single": {
+      "banlist players": "There are 1 ban(s):MatrixAlpha was banned by ProbeConsole: Evidence: sample one",
+      "banlist ips": "There are 1 ban(s):192.0.2.7 was banned by ProbeProxy: IP evidence: one"
+    },
+    "empty": {
+      "banlist players": "There are no bans",
+      "banlist ips": "There are no bans"
+    }
+  },
+  "1.21.11-paper": {
+    "multiple": {
+      "banlist players": "There are 2 ban(s):MatrixAlpha was banned by ProbeConsole: Evidence: sample oneMatrixBeta was banned by ProbeAdmin: Review pending.",
+      "banlist ips": "There are 2 ban(s):192.0.2.7 was banned by ProbeProxy: IP evidence: one198.51.100.9 was banned by ProbeConsole: IP evidence two.",
+      "minecraft:banlist players": "There are 2 ban(s):MatrixAlpha was banned by ProbeConsole: Evidence: sample oneMatrixBeta was banned by ProbeAdmin: Review pending.",
+      "minecraft:banlist ips": "There are 2 ban(s):192.0.2.7 was banned by ProbeProxy: IP evidence: one198.51.100.9 was banned by ProbeConsole: IP evidence two."
+    },
+    "single": {
+      "banlist players": "There are 1 ban(s):MatrixAlpha was banned by ProbeConsole: Evidence: sample one",
+      "banlist ips": "There are 1 ban(s):192.0.2.7 was banned by ProbeProxy: IP evidence: one",
+      "minecraft:banlist players": "There are 1 ban(s):MatrixAlpha was banned by ProbeConsole: Evidence: sample one",
+      "minecraft:banlist ips": "There are 1 ban(s):192.0.2.7 was banned by ProbeProxy: IP evidence: one"
+    },
+    "empty": {
+      "banlist players": "There are no bans",
+      "banlist ips": "There are no bans"
+    }
+  },
+  "1.13.2-existing-sample": {
+    "existing-sample": {
+      "banlist players": "There are 6 bans:33a was banned by Recon: Banned by an operator.3 was banned by Recon: Banned by an operator.4 was banned by Recon: Banned by an operator.1 was banned by Recon: Banned by an operator.2 was banned by Recon: Banned by an operator.5 was banned by Recon: Banned by an operator.",
+      "banlist ips": "There are no bans"
+    }
+  }
+}

@@ -2,16 +2,17 @@
 import ast
 import contextlib
 import io
+import json
 import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 from pathlib import Path
 from threading import Barrier
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import mutation_all as M
@@ -176,45 +177,30 @@ def wears_no_window_hat(node) -> bool:
     return any(k.arg == "creationflags" or "no_window_kw" in ast.unparse(k.value) for k in node.keywords)
 
 
-def visible_python_consoles() -> list[tuple[int, str]]:
-    """当前**可见**的控制台窗口里，标题带 python 的那些（(hwnd, title)）。"""
-    import ctypes
-    from ctypes import wintypes
+_CONSOLE_CHILD = """
+import ctypes
+import json
 
-    user32 = ctypes.windll.user32
-    found: list[tuple[int, str]] = []
-    callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
-
-    def visit(hwnd, _):
-        if user32.IsWindowVisible(hwnd):
-            name = ctypes.create_unicode_buffer(260)
-            user32.GetClassNameW(hwnd, name, 260)
-            title = ctypes.create_unicode_buffer(400)
-            user32.GetWindowTextW(hwnd, title, 400)
-            if "Console" in name.value and "python" in title.value.lower():
-                found.append((hwnd, title.value))
-        return True
-
-    user32.EnumWindows(callback_type(visit), 0)
-    return found
+kernel32 = ctypes.windll.kernel32
+kernel32.GetConsoleWindow.restype = ctypes.c_void_p
+hwnd = kernel32.GetConsoleWindow()
+visible = bool(hwnd and ctypes.windll.user32.IsWindowVisible(ctypes.c_void_p(hwnd)))
+print(json.dumps([bool(hwnd), visible]))
+"""
 
 
-#: 中间人：自己**没有控制台**（DETACHED_PROCESS），再按收到的 flags 拉一个孙子进程。
-#: 复刻的就是「AstrBot 计划任务 / CI runner 拉流水线」的处境 —— 孙子弹不弹，全看帽子。
-_PROBE = (
-    "import subprocess, sys, time\n"
-    "subprocess.Popen([sys.executable, '-c', 'import time;time.sleep(40)'], creationflags=int(sys.argv[1]))\n"
-    "time.sleep(40)\n"
-)
+def run_hidden_console_child(flags: int) -> str:
+    """由已脱离控制台的 Python 启动子进程，让子进程报告自己的窗口句柄。"""
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = subprocess.SW_HIDE
+    reply = subprocess.run([sys.executable, "-c", _CONSOLE_CHILD], creationflags=flags,
+                           startupinfo=startupinfo, capture_output=True, text=True, check=True, timeout=6)
+    return reply.stdout.strip()
 
 
 class NoConsoleWindow(unittest.TestCase):
-    """C1~C3：流水线拉起的每一个子进程都不许弹黑框。
-
-    缘起（2026-11-24，主人反馈）：跑一次门禁，python 黑框像潮水一样往外冒 ——
-    回归 110 件 + UI 18 件 + 变异 165 条里每条一次子进程，每个都新建一个可见控制台窗口。
-    判据分三层：C1 扫源码（漏一处就红），C2 先证明这把尺子量得出窗口，C3 再量帽子管用。
-    """
+    """C1 扫描启动参数。C2 校准隐藏对照的句柄，C3 验证 NO_WINDOW 模式没有窗口。"""
 
     def test_c1_every_spawn_declares_creationflags(self):
         offenders = []
@@ -227,71 +213,61 @@ class NoConsoleWindow(unittest.TestCase):
                          "子进程没显式声明 creationflags（Windows 上会弹黑框，见 tests/_no_window.py）：\n"
                          + "\n".join(offenders))
 
-    def _probe_windows(self, child_flags: int) -> tuple[list, list]:
-        """在「没有控制台的父进程」下起一个孙子进程，返回（起前窗口, 起后窗口）。"""
-        before = visible_python_consoles()
-        middle = subprocess.Popen([sys.executable, "-c", _PROBE, str(child_flags)],
-                                  creationflags=subprocess.DETACHED_PROCESS)   # 显式：故意无控制台
-        try:
-            deadline = time.monotonic() + 8
-            after = before
-            while time.monotonic() < deadline:
-                time.sleep(0.5)
-                after = visible_python_consoles()
-                if len(after) != len(before):
-                    break
-        finally:
-            V.kill_tree(middle)
-            with contextlib.suppress(Exception):        # 收尸：不留 ResourceWarning
-                middle.wait(timeout=10)
-        return before, after
+    def _probe_windows(self, child_flags: int) -> tuple[bool, bool]:
+        reply = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--probe-console", str(child_flags)],
+            creationflags=subprocess.DETACHED_PROCESS, capture_output=True, text=True, check=True, timeout=12,
+        )
+        has_window, visible = json.loads(reply.stdout)
+        return has_window, visible
 
-    #: 量尺最多校准几次。无桌面 / 受限窗口站的会话**永远**拿不到可见控制台窗口，
-    #: 那种情况下「量不到」是环境限制、不是判据失败（2026-11-28：外部在隔离副本里连干净基线
-    #: 都复现 C2 失败，而本机同一条命令连跑 4 次全过 —— 说明它吃环境）。
-    #: 因此：重试若干次后**大声跳过**；弹窗防线仍由 C1 的 AST 静态扫描硬扛，绝不跟着放宽。
+    # 部分受限的 Windows 会话无法给对照进程分配控制台窗口。
     _RULER_ATTEMPTS = 3
-
-    _RULER_SKIP = ("本次会话无法校准量尺（无桌面 / 受限窗口站拿不到可见控制台窗口）："
-                   "C2、C3 跳过；弹窗防线仍由 C1 的 AST 静态扫描硬扛")
+    _RULER_SKIP = "当前 Windows 会话无法给隐藏对照分配窗口句柄，C2、C3 跳过。C1 静态检查仍执行"
 
     def _ruler_calibrated(self) -> bool:
-        """量尺校准：没戴帽子的孙子进程必须能被枚举到，否则这把尺子本轮不可用。"""
+        """未设 NO_WINDOW 的对照应有不可见的窗口句柄。"""
         for _ in range(self._RULER_ATTEMPTS):
-            before, after = self._probe_windows(0)
-            if len(after) > len(before):
+            has_window, visible = self._probe_windows(0)
+            self.assertFalse(visible, "C2 对照控制台必须保持隐藏")
+            if has_window:
                 return True
         return False
 
     def test_c0_ruler_calibration_uses_the_probe(self):
-        """校准逻辑本身必须可判：拿得到窗口 → True；拿不到 → False。
-
-        2026-11-28 起 C2/C3 允许「校准失败就跳过」，所以必须把校准本身钉住 ——
-        否则有人把 `_ruler_calibrated()` 改成永远 False，弹窗防线就被静悄悄关掉了。
-        """
         case = NoConsoleWindow("test_c2_probe_sees_an_undeclared_console")
-        case._probe_windows = lambda flags: ([(1, "a")], [(1, "a"), (3, "python.exe")])
+        case._probe_windows = lambda flags: (True, False)
         self.assertTrue(case._ruler_calibrated(), "C0 量得到窗口时校准必须为真")
-        case._probe_windows = lambda flags: ([(1, "a")], [(1, "a")])
+        case._probe_windows = lambda flags: (False, False)
         self.assertFalse(case._ruler_calibrated(), "C0 拿不到窗口时校准必须为假（否则 C2/C3 永不跳过）")
 
+    def test_c0_probe_child_uses_hidden_startup(self):
+        info = SimpleNamespace(dwFlags=0, wShowWindow=1)
+        with patch.multiple(subprocess, STARTUPINFO=lambda: info, STARTF_USESHOWWINDOW=1, SW_HIDE=0, create=True):
+            with patch.object(subprocess, "run", return_value=SimpleNamespace(stdout="[true, false]")) as spawn:
+                run_hidden_console_child(0)
+        self.assertIs(spawn.call_args.kwargs["startupinfo"], info)
+        self.assertEqual((info.dwFlags, info.wShowWindow), (1, 0),
+                         "C0 校准子进程必须使用 SW_HIDE 启动")
+
     def test_c2_probe_sees_an_undeclared_console(self):
-        """量尺自检：没有帽子的孙子进程，必须能量到它新开出来的窗口。"""
         if os.name != "nt":
-            self.skipTest("黑框是 Windows 概念")
+            self.skipTest("仅 Windows 校验控制台窗口")
         if not self._ruler_calibrated():
             self.skipTest(self._RULER_SKIP)
 
     def test_c3_no_window_flag_suppresses_the_console(self):
         if os.name != "nt":
-            self.skipTest("黑框是 Windows 概念")
+            self.skipTest("仅 Windows 校验控制台窗口")
         if not self._ruler_calibrated():
-            self.skipTest(self._RULER_SKIP + "（C3 照跑就等于恒真，所以跳过而不是假通过）")
-        before, after = self._probe_windows(int(NO_WINDOW.CREATE_NO_WINDOW))
-        self.assertEqual([t for _, t in after if t not in [x for _, x in before]], [],
-                         "戴了 CREATE_NO_WINDOW 还弹窗 —— 说明帽子没送到子进程手上")
+            self.skipTest(self._RULER_SKIP)
+        self.assertEqual(self._probe_windows(int(NO_WINDOW.CREATE_NO_WINDOW)), (False, False),
+                         "CREATE_NO_WINDOW 的子进程没有控制台窗口")
 
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--probe-console":
+        print(run_hidden_console_child(int(sys.argv[2])))
+    else:
+        unittest.main()

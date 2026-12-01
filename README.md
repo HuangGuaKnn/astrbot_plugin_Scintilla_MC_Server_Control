@@ -11,7 +11,7 @@
   <a href="https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/releases"><img alt="最新版本" src="https://img.shields.io/github/v/release/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control?label=release&amp;sort=semver&amp;include_prereleases"></a>
   <a href="https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/LICENSE"><img alt="许可证" src="https://img.shields.io/github/license/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control?label=license"></a>
   <img alt="Python" src="https://img.shields.io/badge/Python-3.12-3776ab?logo=python&amp;logoColor=white">
-  <img alt="AstrBot" src="https://img.shields.io/badge/AstrBot-%E2%89%A5%204.17.0-1f6feb">
+  <img alt="AstrBot 4.26.0 或更新版本" src="https://img.shields.io/badge/AstrBot-%E2%89%A5%204.26.0-1f6feb">
   <a href="https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control?color=yellow"></a>
 </p>
 
@@ -47,7 +47,7 @@
 | 物品 ID 词典 | 扫服务端 `mods/`（Forge / NeoForge / Fabric）各 mod 的 jar，生成精确 ID 词典，支持中英文模糊搜索。**Paper / Spigot 系没有 `mods/`**，此时退化为从服务端原生 jar 里读**原版**英文物品表 —— 原版物品只有英文名（中文搜不到），模组物品与配方仍需 `mods/`；**1.13 以下**改读 jar 里的 legacy `.lang` 加内置逐世代表（可搜英文名与家族名） |
 | 服务器事件播报 | 玩家 进入/离开/聊天/死亡/成就/指令 六类事件推送到指定会话，可逐类开关 |
 | 聊天桥接 | 游戏内聊天 ↔ 群聊双向转发（可加符号、区分大小写、留空则转发全部） |
-| WebUI 服务器管理 | 监控自动刷新，玩家页支持踢出、封禁和白名单管理；管理员可查看操作审计。最近进服 IP 可从轮转日志补查。回环、内网和链路本地地址可封禁，界面会提示可能的连带影响 |
+| WebUI 服务器管理 | 监控自动刷新。管理员可踢出玩家、封禁、批量解封、管理白名单和查看操作审计。最近进服 IP 可从轮转日志补查。回环、内网和链路本地地址可封禁，界面会提示可能的连带影响 |
 | WebUI 终端 | 管理员可执行 RCON 命令。风险警告在执行按钮下方完整换行，终端日志有 1、1.5、3 秒三档刷新间隔 |
 | 多 Agent 工作流 | 复杂整合包任务走 `分类 → 模板判断 → 前瞻建库 → 实现 → 纠错` 流水线，工具 `mc_workflow` 一键路由 |
 | 知识库 | 沉淀「物品 ID / NBT 写法 / 满配方案」等经验；按服务端指纹分预设，换服不串库。内置 BM25 检索（中文二元切分，按字序匹配、套话自动降权），旧版检索保留为可选；可选叠加两条增强通道 —— **语义向量**（换种说法也能查到，需 Embedding 模型）与 **重排序精排**（召回候选池再交给 Rerank 模型排一次，需 Rerank 模型），均默认关闭、缺模型时安静退化。装了多个模型时可在设置页**手动指定**用哪一个，留空则自动取第一个 |
@@ -89,8 +89,6 @@
 
 接下来做什么、以及**明确不做什么**，见 [路线图](https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/docs/roadmap.md)。
 
-- **已排期**：性能卡（MSPT）
-- **探索中**：常用世界操作、异地模式下读取封禁详情
 - **明确不做**：数字物品 ID 反查、同时对接多个 RCON 目标、向非管理员开放 WebUI 命令执行
 
 > 不写日期：单人维护，按「版本顺序」而不是「时间」推进；已发布的内容见 [CHANGELOG](https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/CHANGELOG.md)。
@@ -98,6 +96,8 @@
 ---
 
 ## 安装
+
+v0.26.1 需要 **AstrBot 4.26.0 或更新版本**。正在使用较早版本的 AstrBot 时，请先升级 AstrBot 再安装插件。
 
 ### 方式一：AstrBot 应用市场（推荐）
 

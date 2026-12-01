@@ -545,10 +545,23 @@ summary:hover{text-decoration:underline}
 .player-row .player-actions{margin-left:auto}
 .player-ban-info{display:flex;flex:1 0 210px;flex-wrap:wrap;gap:4px 14px;color:var(--dim);font-size:12px;overflow-wrap:anywhere}
 .player-ban-info .muted{margin-right:5px}
+.player-ban-origin{font-size:11px}
+.player-ban-history{display:flex;flex:1 1 100%;flex-wrap:wrap;gap:4px 12px}
+.player-ban-history .player-warning{flex-basis:100%}
 .ban-search-row:not([hidden]){display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;padding:12px 0;border-top:1px solid var(--border)}
 .ban-search-row input{width:min(100%,320px);padding:8px 11px;border:1px solid var(--border);
   border-radius:8px;background:var(--panel2);color:var(--text);font-size:12.5px}
 .ban-pagination:not([hidden]){display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:8px;margin-top:12px}
+.ban-batch-bar:not(:empty){display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;padding:6px 8px}
+.ban-batch-bar label{display:inline-flex;align-items:center;gap:7px;color:var(--dim);font-size:12px}
+.ban-batch-bar input,.ban-choice{accent-color:var(--cyan);margin:0;flex:none}
+.ban-batch-bar button{margin-left:auto}
+.ban-batch-bar .player-warning{margin:0}
+.ban-batch-preview{max-height:48vh;overflow:auto}
+.ban-batch-preview .bc-out{white-space:pre-wrap;overflow-wrap:anywhere;min-height:0}
+.ban-batch-receipt{padding:6px 10px;border-inline-start:2px solid var(--border);overflow-wrap:anywhere}
+.ban-batch-receipt + .ban-batch-receipt{margin-top:4px}
+.ban-batch-receipt.pending{border-inline-start-color:var(--warn)}
 #sv_bans .player-row{padding:10px 8px;border-radius:6px}
 #sv_bans .player-row:hover{background:var(--panel2)}
 .player-ban-target{display:flex;align-items:center;gap:8px;min-width:min(100%,172px);overflow-wrap:anywhere}
@@ -1297,6 +1310,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;op
       </div>
       <div id="sv_bans">
         <div id="sv_ban_notice"></div>
+        <div class="ban-batch-bar" id="sv_ban_batch_bar"></div>
         <div id="sv_ban_rows"></div>
       </div>
       <p id="sv_ban_no_matches" class="muted" hidden>没有符合搜索条件的封禁记录。</p>
@@ -1306,6 +1320,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;op
         <button class="btn sm" id="sv_ban_next" type="button" aria-controls="sv_ban_rows">下一页</button>
       </nav>
       <div class="player-result" id="sv_ban_result" role="status" aria-live="polite"></div>
+      <div class="player-result" id="sv_ban_batch_result" aria-live="polite"></div>
     </section>
   </section>
 
@@ -2942,9 +2957,16 @@ const PLAYER_ACTIONS = {
 const ONLINE_ACTIONS = ["kick", "ban"];
 const PLAYER_NAME = /^[A-Za-z0-9_]{1,16}$/;
 const BAN_PAGE_SIZE = 5;
+const BAN_BATCH_ENDPOINT = "player/bans/batch";
+const BAN_BATCH_KINDS = {players:"玩家封禁", ips:"IP 封禁"};
 let whitelistMembers = null;
 let banItems = [];
 let banPage = 1;
+let banBatchOptions = null;
+let banPageTargets = new Map();
+let banBatchSelected = new Set();
+let banBatchDialog = null;
+let playerRosterStamp = null;
 // v0.28.0：WebUI 是管理员专属页面，**不再脱敏** —— 服主要靠真实 IP 判断封哪个地址。
 // 聊天工具（进群）的输出走独立链路，由后端处理。
 const escServer = value => esc(value);
@@ -2969,6 +2991,12 @@ function playerRaw(label, raw){
 
 function banReadbackStatus(readback, rawLabel, fallback){
   if(!readback) return "";
+  if(readback.state === "empty" && readback.state_label === "名单为空"){
+    return `<div class="player-state">${playerBadge("empty", readback.note || readback.state_label)}</div>`;
+  }
+  if(readback.state === "ok" && readback.show_raw && readback.raw){
+    return `<details class="player-state"><summary>${rawLabel}</summary><div class="bc-out">${escServer(readback.raw)}</div></details>`;
+  }
   const verified = readback.state === "ok" &&
     ["banned-players.json", "banned-ips.json"].includes(readback.roster_source);
   if(!verified && ["ok", "empty"].includes(readback.state)) return "";
@@ -3200,10 +3228,68 @@ function playerDateLabel(value){
   return playerDate(value)?.toLocaleString() || value || "未知";
 }
 
+function banBatchKind(item){
+  return item.kind === "ip" ? "ips" : "players";
+}
+
+function syncBanBatchControls(message = ""){
+  const all = $("sv_ban_batch_all");
+  if(!all) return;
+  const busy = playerActionBusy || loadServer._pending;
+  const count = banBatchSelected.size;
+  all.checked = count > 0 && count === banPageTargets.size;
+  all.indeterminate = count > 0 && !all.checked;
+  all.disabled = Boolean(busy || banPageTargets.size === 0);
+  $("sv_ban_batch_count").textContent = `已选 ${count} 条`;
+  $("sv_ban_batch_start").disabled = Boolean(busy || !count);
+  const unreadable = ["players", "ips"].filter(kind => banBatchOptions[kind] !== true);
+  $("sv_ban_batch_hint").textContent = message || (unreadable.length === 2
+    ? "封禁名单不可读，暂不可批量解封"
+    : unreadable.length ? `${BAN_BATCH_KINDS[unreadable[0]]}名单不可读，暂不可批量解封` : "");
+  for(const box of $("sv_ban_rows").querySelectorAll("[data-ban-choice]")){
+    box.checked = banBatchSelected.has(box.dataset.banChoice);
+    box.disabled = Boolean(busy || !banPageTargets.has(box.dataset.banChoice));
+  }
+}
+
+function setBanBatchSelection(next){
+  if(next.size > banBatchOptions.limit){
+    syncBanBatchControls(`请分片，本页最多 ${banBatchOptions.limit} 条`);
+    return;
+  }
+  banBatchSelected = next;
+  syncBanBatchControls();
+}
+
+function invalidatePlayerRoster(){
+  playerRosterStamp = null;
+  banBatchSelected.clear();
+  banPageTargets.clear();
+  disablePlayerButtons();
+  syncBanBatchControls("RCON 目标已变化，请刷新名单");
+}
+
+function banDetailField(label, value, origin){
+  const source = origin ? ` <small class="muted player-ban-origin">(${escServer(origin)})</small>` : "";
+  return `<span><span class="muted">${label}</span>${escServer(value)}${source}</span>`;
+}
+
+function remoteBanHistory(item){
+  const operation = item.recent_operation;
+  const fields = operation
+    ? banDetailField("操作者", operation.actor, operation.source) +
+      banDetailField("操作时间", operation.ts, operation.source) +
+      banDetailField("提交原因", operation.reason || "—", operation.reason ? operation.source : "审计未记录提交原因")
+    : banDetailField("", "—", item.audit_note);
+  const conflict = item.detail_conflict ? `<span class="player-warning">${escServer(item.detail_conflict)}</span>` : "";
+  return `<div class="player-ban-history"><b>本插件最近确认操作</b>${fields}${conflict}</div>`;
+}
+
 function renderPlayerBanPage(){
   const query = $("sv_ban_search").value.trim().toLowerCase();
   const matches = query ? banItems.filter(item =>
-    [item.name, item.reason, item.source, item.created, item.expires, item.note]
+    [item.name, item.reason, item.source, item.created, item.expires, item.note,
+      item.recent_operation?.actor, item.recent_operation?.reason]
       .some(value => String(value ?? "").toLowerCase().includes(query))
   ) : banItems;
   const pageCount = Math.max(1, Math.ceil(matches.length / BAN_PAGE_SIZE));
@@ -3216,14 +3302,18 @@ function renderPlayerBanPage(){
   $("sv_ban_page").textContent = `第 ${banPage} / ${pageCount} 页`;
   $("sv_ban_prev").disabled = banPage === 1;
   $("sv_ban_next").disabled = banPage === pageCount;
+  banPageTargets = new Map();
   $("sv_ban_rows").innerHTML = matches.slice(start, start + BAN_PAGE_SIZE).map(item => {
-    const expiry = playerDate(item.expires);
-    const expiryLabel = item.expires === "forever" ? "永久" : playerDateLabel(item.expires);
-    const expired = item.expired === true || (expiry && expiry.getTime() <= Date.now());
+    const origin = item.detail_sources;
+    const expiry = origin ? null : playerDate(item.expires);
+    const expiryLabel = origin ? item.expires : item.expires === "forever" ? "永久" : playerDateLabel(item.expires);
+    const expired = !origin && (item.expired === true || (expiry && expiry.getTime() <= Date.now()));
     const fields = [
-      ["原因", item.reason || "未知"], ["封禁时间", playerDateLabel(item.created)],
-      ["操作者", item.source || "未知"], ["到期", expiryLabel],
-    ].map(([label, value]) => `<span><span class="muted">${label}</span>${escServer(value)}</span>`).join("");
+      ["原因", item.reason || "未知", origin?.reason],
+      ["封禁时间", origin ? item.created : playerDateLabel(item.created), origin?.created],
+      [origin ? "服务端署名" : "操作者", item.source || "未知", origin?.source],
+      ["到期", expiryLabel, origin?.expires],
+    ].map(([label, value, fieldOrigin]) => banDetailField(label, value, fieldOrigin)).join("");
     const end = expired ? `<span class="muted">已过期</span>` : "";
     // v0.28.0：名单里现在同时有玩家封禁和 IP 封禁，用 kind 区分 ——
     // 玩家要 `pardon`，IP 要 `pardon-ip`，发错命令服务端只会回一句 unknown。
@@ -3231,14 +3321,22 @@ function renderPlayerBanPage(){
     const action = isIp ? "unban_ip" : "unban";
     const typeTag = isIp ? `<span class="badge dim" title="IP 封禁（pardon-ip）">IP</span>`
       : `<span class="badge dim">玩家</span>`;
-    const canAct = item.removable !== false && (isIp || PLAYER_NAME.test(item.name));
+    const canAct = Boolean(playerRosterStamp && item.removable !== false && (isIp || PLAYER_NAME.test(item.name)));
+    const kind = banBatchKind(item);
+    const key = kind + ":" + String(item.name).toLowerCase();
+    if(canAct && banBatchOptions?.[kind] === true) banPageTargets.set(key, item);
+    const checkbox = banBatchOptions
+      ? `<input class="ban-choice" type="checkbox" data-ban-choice="${escServer(key)}" aria-label="选择 ${escServer(item.name)}">`
+      : "";
     const actionCell = isIp && !canAct
       ? `<span class="muted player-ip-invalid">${escServer(item.note || "格式异常，不能在这里解封")}</span>`
       : playerButtons(item.name, [action], canAct);
-    return `<div class="player-row"><div class="player-ban-target">${typeTag}<b>${escServer(item.name)}</b></div>
-      <div class="player-ban-info">${fields}${end}</div>
+    return `<div class="player-row"><div class="player-ban-target">${checkbox}${typeTag}<b title="${escServer(origin?.name || "")}">${escServer(item.name)}</b></div>
+      <div class="player-ban-info">${fields}${end}${origin ? remoteBanHistory(item) : ""}</div>
       <div class="player-ban-actions">${actionCell}</div></div>`;
   }).join("");
+  banBatchSelected = new Set([...banBatchSelected].filter(key => banPageTargets.has(key)));
+  syncBanBatchControls();
 }
 
 function renderPlayerWhitelist(whitelist, admin){
@@ -3280,12 +3378,21 @@ function renderPlayerWhitelist(whitelist, admin){
 
 function renderPlayerBans(bans, admin){
   $("sv_ban_card").hidden = !admin;
+  playerRosterStamp = admin && typeof bans.target_stamp === "string" ? bans.target_stamp : null;
   banItems = admin && Array.isArray(bans.items) ? bans.items : [];
+  banBatchOptions = admin ? bans.batch || {limit:0} : null;
+  banBatchSelected.clear();
+  $("sv_ban_batch_bar").innerHTML = admin ? `
+    <label><input id="sv_ban_batch_all" type="checkbox">全选本页</label>
+    <span class="muted" id="sv_ban_batch_count" role="status"></span>
+    <button class="btn sm danger" id="sv_ban_batch_start" type="button" disabled>批量解封</button>
+    <span class="player-warning" id="sv_ban_batch_hint" role="status"></span>` : "";
   renderPlayerBanPage();
   const notice = $("sv_ban_notice");
   if(!admin){
     notice.replaceChildren();
     $("sv_ban_result").replaceChildren();
+    $("sv_ban_batch_result").replaceChildren();
     $("sv_player_result").replaceChildren();
     return;
   }
@@ -3331,6 +3438,7 @@ function renderPlayerAudit(audit, admin, bans){
   const items = Array.isArray(audit.items) ? audit.items : [];
   host.innerHTML = items.length ? items.map(item => {
     const worldAction = WORLD_ACTION_LABELS[item.action];
+    const batchAction = BAN_BATCH_KINDS[item.params?.kind] ? "批量解封" : "";
     const state = item.confirmed ? "ok" : item.state === "ok" ? "unrecognized" : item.state;
     let ipMatches = "";
     if(item.action === "ban_ip"){
@@ -3345,9 +3453,10 @@ function renderPlayerAudit(audit, admin, bans){
       ipMatches = `<span class="muted player-audit-matches">封禁前在线 · 最近进服 IP 匹配 · ${escServer(text)}</span>`;
     }
     return `<div class="player-row"><span class="muted">${escServer(playerDateLabel(item.ts))}</span>
-      <span>${escServer(item.actor)} · ${escServer(worldAction || PLAYER_ACTIONS[item.action] || item.action)}</span>
+      <span>${escServer(item.actor)} · ${escServer(worldAction || batchAction || PLAYER_ACTIONS[item.action] || item.action)}</span>
       <code class="player-audit-command">${escServer(item.command)}</code>
-      ${playerBadge(state, item.confirmed ? "已确认" : worldAction && item.state === "ok" ? "未回读" : "未确认")}${ipMatches}</div>`;
+      ${playerBadge(state, item.confirmed ? "已确认" : state === "skipped" ? "已跳过" : state === "not_run" ? "未执行"
+        : worldAction && item.state === "ok" ? "未回读" : "未确认")}${ipMatches}</div>`;
   }).join("") : `<span class="muted">暂无操作记录</span>`;
 }
 
@@ -3363,6 +3472,7 @@ function disablePlayerButtons(){
   document.querySelectorAll("#sv_players [data-action], #sv_whitelist [data-action], #sv_whitelist_add, #sv_bans [data-action], #sv_ban_pagination button").forEach(button => {
     button.disabled = true;
   });
+  syncBanBatchControls();
 }
 
 async function previewPlayerCommand(selection){
@@ -3375,8 +3485,10 @@ async function previewPlayerCommand(selection){
   const reason = $("player_reason").value, previewRevision = selection.previewRevision;
   const preview = await callPost("player/action", {
     action: selection.action, player: selection.player, reason, preview: true,
+    ...(selection.targetStamp ? {target_stamp: selection.targetStamp} : {}),
   }).catch(() => ({ok:false,error:"命令预览请求失败"}));
   if(playerSelection !== selection || !$("player_dialog").open || selection.previewRevision !== previewRevision) return;
+  if(preview?.refresh_required) invalidatePlayerRoster();
   if(preview?.ok !== true || !preview.command || !preview.preview_token || redactServerText(preview.command) !== preview.command){
     command.textContent = "—";
     $("player_preview_error").textContent = redactServerText(preview?.error || preview?.note || "命令预览不可用");
@@ -3389,19 +3501,178 @@ async function previewPlayerCommand(selection){
   confirm.disabled = false;
 }
 
-async function postAdminAction(endpoint, body){
+async function postAdminAction(endpoint, body, timeoutMs = 30000){
   // 桥接写入超时后不能降级再发一次，因为第一次可能已经执行。
-  if(mode === "bridge") return bridgeRequest("POST", endpoint, body, 30000);
+  if(mode === "bridge") return bridgeRequest("POST", endpoint, body, timeoutMs);
   const signal = pageRequests.signal;
+  if(!timeoutMs) return directApi(endpoint, "POST", body, signal);
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error("等待玩家操作回执超时")), 30000);
+    timer = setTimeout(() => reject(new Error("等待玩家操作回执超时")), timeoutMs);
   });
   try{
     return await Promise.race([directApi(endpoint, "POST", body, signal), timeout]);
   }finally{
     clearTimeout(timer);
   }
+}
+
+async function previewBanBatch(){
+  const keys = [...banPageTargets.keys()].filter(key => banBatchSelected.has(key));
+  if(!playerRosterStamp || playerActionBusy || loadServer._pending || !keys.length) return;
+  if(keys.length > banBatchOptions.limit){
+    syncBanBatchControls(`请分片，本页最多 ${banBatchOptions.limit} 条`);
+    return;
+  }
+  const groups = Object.keys(BAN_BATCH_KINDS).map(kind => ({
+    kind,
+    names: keys.map(key => banPageTargets.get(key)).filter(item => banBatchKind(item) === kind).map(item => item.name),
+  })).filter(group => group.names.length);
+  const dialog = $("sv_ban_batch_dialog"), signal = pageRequests.signal;
+  const selection = banBatchDialog = {keys, groups, previews:[], targetStamp:playerRosterStamp};
+  $("sv_ban_batch_preview").replaceChildren();
+  $("sv_ban_batch_message").textContent = "正在读取封禁名单并生成预览…";
+  $("sv_ban_batch_controls").innerHTML = `
+    <button class="btn" type="button" id="sv_ban_batch_cancel" autofocus>取消</button>
+    <button class="btn danger" type="button" id="sv_ban_batch_confirm" disabled>确认解封</button>`;
+  dialog.showModal();
+  const previews = await Promise.all(groups.map(group =>
+    postAdminAction(BAN_BATCH_ENDPOINT, {...group, preview:true, target_stamp:selection.targetStamp}, 0)
+      .catch(() => ({ok:false,error:"批量预览请求失败"}))
+  ));
+  if(signal.aborted || banBatchDialog !== selection || !dialog.open) return;
+  const failed = previews.findIndex(preview => preview?.ok !== true || !Array.isArray(preview.commands)
+    || !Array.isArray(preview.skipped) || !preview.preview_token || !preview.target_stamp);
+  if(failed !== -1){
+    if(previews[failed]?.refresh_required) invalidatePlayerRoster();
+    $("sv_ban_batch_message").textContent =
+      `${BAN_BATCH_KINDS[groups[failed].kind]} · ${previews[failed]?.error || "预览不可用"}`;
+    return;
+  }
+  if(new Set(previews.map(preview => preview.target_stamp)).size !== 1){
+    invalidatePlayerRoster();
+    $("sv_ban_batch_message").textContent = "预览时 RCON 目标已变化，请刷新名单后重新预览。";
+    return;
+  }
+  if(previews[0].target_stamp !== selection.targetStamp || playerRosterStamp !== selection.targetStamp){
+    invalidatePlayerRoster();
+    $("sv_ban_batch_message").textContent = "所选名单的 RCON 目标已变化，请刷新后重新预览。";
+    return;
+  }
+  selection.previews = previews;
+  $("sv_ban_batch_message").textContent = "";
+  $("sv_ban_batch_preview").innerHTML = groups.map((group, index) => {
+    const {commands, skipped} = previews[index];
+    const skipNotes = skipped.map(item => `<div class="muted">${escServer(item.name)} · ${escServer(item.why)}</div>`).join("");
+    return `<section><b>${BAN_BATCH_KINDS[group.kind]}</b>
+      ${playerRaw("将执行的命令", commands.join("\n"))}${skipNotes}</section>`;
+  }).join("");
+  const confirm = $("sv_ban_batch_confirm");
+  if(previews.every(preview => !preview.commands.length)) confirm.textContent = "确认记录跳过";
+  confirm.disabled = false;
+}
+
+function renderBanBatchResults(reports){
+  $("sv_ban_batch_result").innerHTML = reports.map(({kind, rows, error}) => {
+    if(error) return `<div class="player-warning">${BAN_BATCH_KINDS[kind]} · ${escServer(error)}</div>`;
+    return rows.map(row => {
+      const confirmed = row.state === "ok" && row.confirmed === true;
+      const state = row.state === "ok" && !confirmed ? "unrecognized" : row.state;
+      const label = confirmed ? "已确认" : row.state === "ok" ? "未回读" : row.state_label;
+      const pending = !confirmed && !["skipped", "not_run"].includes(state);
+      return `<div class="ban-batch-receipt${pending ? " pending" : ""}">
+        <b>${escServer(row.name)}</b> ${playerBadge(state, label)}
+        <span class="muted">${escServer(row.note)}</span>
+        ${pending ? playerRaw("服务器原文", row.raw_excerpt) + playerRaw("回读原文", row.readback_excerpt) : ""}
+      </div>`;
+    }).join("");
+  }).join("");
+}
+
+async function confirmBanBatch(){
+  const selection = banBatchDialog, signal = pageRequests.signal;
+  const confirm = $("sv_ban_batch_confirm");
+  if(!selection?.previews.length || confirm.disabled || playerActionBusy || signal.aborted) return;
+  if(selection.targetStamp !== playerRosterStamp || selection.keys.length !== banBatchSelected.size ||
+     selection.keys.some(key => !banPageTargets.has(key) || !banBatchSelected.has(key))){
+    $("sv_ban_batch_message").textContent = "所选记录已变化，请重新预览。";
+    confirm.disabled = true;
+    return;
+  }
+  playerActionBusy = true;
+  confirm.disabled = true;
+  $("sv_ban_batch_cancel").disabled = true;
+  $("sv_ban_batch_message").textContent = "正在执行并逐条核对回执…";
+  $("sv_ban_batch_result").textContent = "正在执行批量解封…";
+  disablePlayerButtons();
+  const reports = [];
+  let stopReason = "";
+  try{
+    for(const [index, group] of selection.groups.entries()){
+      if(stopReason){
+        reports.push({kind:group.kind, rows:group.names.map(name => ({
+          name, state:"not_run", state_label:"未执行", note:stopReason,
+        }))});
+        continue;
+      }
+      const preview = selection.previews[index];
+      const reply = await postAdminAction(BAN_BATCH_ENDPOINT, {
+        ...group, preview:false, commands:preview.commands, preview_token:preview.preview_token,
+        target_stamp:selection.targetStamp,
+      }, 0).catch(() => ({ok:false,error:"请求中断，操作结果未确认"}));
+      if(signal.aborted) return;
+      if(reply?.ok === true && Array.isArray(reply.results)){
+        reports.push({kind:group.kind, rows:reply.results});
+      }else{
+        reports.push({kind:group.kind, error:reply?.error || "未取得批量操作回执"});
+      }
+      if(reply?.refresh_required){
+        invalidatePlayerRoster();
+        stopReason = "RCON 目标已变化，本组未执行";
+      }else if(reply?.budget_exhausted){
+        stopReason = "已达到批量解封等待上限，本组未执行";
+      }
+    }
+    renderBanBatchResults(reports);
+  }finally{
+    playerActionBusy = false;
+    banBatchDialog = null;
+    $("sv_ban_batch_dialog").close();
+    if(!signal.aborted) await loadServer();
+  }
+}
+
+function bindBanBatch(){
+  const dialog = $("sv_ban_batch_dialog");
+  $("sv_ban_batch_bar").addEventListener("change", event => {
+    if(event.target.id === "sv_ban_batch_all" && !event.target.disabled){
+      setBanBatchSelection(new Set(event.target.checked ? banPageTargets.keys() : []));
+    }
+  });
+  $("sv_ban_batch_bar").addEventListener("click", event => {
+    if(event.target.id === "sv_ban_batch_start" && !event.target.disabled) previewBanBatch();
+  });
+  $("sv_ban_rows").addEventListener("change", event => {
+    const {banChoice:key} = event.target.dataset;
+    if(event.target.disabled || !banPageTargets.has(key)) return;
+    const next = new Set(banBatchSelected);
+    if(event.target.checked) next.add(key);
+    else next.delete(key);
+    setBanBatchSelection(next);
+  });
+  $("sv_ban_batch_controls").addEventListener("click", event => {
+    if(event.target.id === "sv_ban_batch_cancel") dialog.close();
+    if(event.target.id === "sv_ban_batch_confirm") confirmBanBatch();
+  });
+  dialog.addEventListener("cancel", event => {
+    if(playerActionBusy) event.preventDefault();
+  });
+  dialog.addEventListener("close", () => {
+    if(dialog.open) return;
+    banBatchDialog = null;
+    $("sv_ban_batch_controls").replaceChildren();
+    $("sv_ban_batch_preview").replaceChildren();
+  });
 }
 
 async function confirmPlayerAction(){
@@ -3418,8 +3689,10 @@ async function confirmPlayerAction(){
     const result = await postAdminAction("player/action", {
       action: selection.action, player: selection.player, reason: selection.reason, expected_command: selection.command,
       preview_token: selection.token,
+      ...(selection.targetStamp ? {target_stamp: selection.targetStamp} : {}),
     });
     if(!signal.aborted){
+      if(result?.refresh_required) invalidatePlayerRoster();
       renderPlayerActionResult(selection.result, result);
       if(result?.ok === true && result?.confirmed === true &&
         selection.action === "whitelist_add" && selection.result.id === "sv_whitelist_result"){
@@ -3441,9 +3714,10 @@ async function confirmPlayerAction(){
 }
 
 function bindPlayerAdmin(){
+  bindBanBatch();
   const dialog = $("player_dialog"), reason = $("player_reason"), confirm = $("player_confirm");
-  function openPlayerDialog(action, target, result){
-    playerSelection = {action, player: target, result, previewRevision:0};
+  function openPlayerDialog(action, target, result, targetStamp=null){
+    playerSelection = {action, player: target, result, targetStamp, previewRevision:0};
     $("player_dialog_title").textContent = `确认${PLAYER_ACTIONS[action] || action}`;
     $("player_target").textContent = target;
     // IP 封禁同样支持原因（ban-ip <ip> [reason]），所以理由框也要露出来
@@ -3455,11 +3729,11 @@ function bindPlayerAdmin(){
 
   $("page_server").addEventListener("click", event => {
     const button = event.target.closest("#sv_players button[data-action], #sv_whitelist button[data-action], #sv_bans button[data-action]");
-    if(!button || button.disabled) return;
+    if(!button || button.disabled || !playerRosterStamp) return;
     const {action, player} = button.dataset;
     // IP 封禁的目标是地址，不是玩家名 —— 用玩家名规则去卡它会把合法 IP 挡掉
     if(action !== "unban_ip" && action !== "ban_ip" && !PLAYER_NAME.test(player)) return;
-    openPlayerDialog(action, player, button.closest(".card").querySelector(".player-result"));
+    openPlayerDialog(action, player, button.closest(".card").querySelector(".player-result"), playerRosterStamp);
   });
   const whitelistTarget = $("sv_whitelist_target"), whitelistHint = $("sv_whitelist_hint");
   $("sv_whitelist_form").addEventListener("submit", event => {
@@ -3502,11 +3776,13 @@ function bindPlayerAdmin(){
     if(event.key === "Enter"){ event.preventDefault(); banButton.click(); }
   });
   $("sv_ban_search").addEventListener("input", () => {
+    banBatchSelected.clear();
     banPage = 1;
     if(!loadServer._pending) renderPlayerBanPage();
   });
   for(const [id, step] of [["sv_ban_prev", -1], ["sv_ban_next", 1]]){
     $(id).addEventListener("click", () => {
+      banBatchSelected.clear();
       banPage += step;
       renderPlayerBanPage();
     });
@@ -4033,6 +4309,7 @@ async function loadServer(){
     status.removeAttribute("aria-busy");
     players.removeAttribute("aria-busy");
     for(const button of serverRefreshButtons) button.disabled = false;
+    syncBanBatchControls();
   }
 }
 
@@ -4197,6 +4474,10 @@ function handlePageHide(){
   if(consoleBusy) consoleFeedback(PAGE_ACTION_UNCONFIRMED, true);
   if(playerActionBusy && playerSelection){
     renderPlayerActionResult(playerSelection.result, {state:"unrecognized", note:PAGE_ACTION_UNCONFIRMED});
+  }
+  if(banBatchDialog){
+    if(playerActionBusy) $("sv_ban_batch_result").textContent = PAGE_ACTION_UNCONFIRMED;
+    else $("sv_ban_batch_dialog").close();
   }
   if(worldWriting) renderWorldResult(worldWriting, {state:"unrecognized", note:PAGE_ACTION_UNCONFIRMED});
   if(broadcastPending) $("bc_out").textContent = PAGE_ACTION_UNCONFIRMED;
@@ -7551,6 +7832,13 @@ else boot();
     <button class="btn" type="button" id="player_cancel" autofocus>取消</button>
     <button class="btn primary" type="button" id="player_confirm" disabled>确认执行</button>
   </div>
+</dialog>
+
+<dialog class="modal-box" id="sv_ban_batch_dialog" aria-labelledby="sv_ban_batch_title">
+  <h2 id="sv_ban_batch_title">确认批量解封</h2>
+  <div class="ban-batch-preview" id="sv_ban_batch_preview"></div>
+  <div class="player-warning" id="sv_ban_batch_message" role="status"></div>
+  <div class="modal-foot" id="sv_ban_batch_controls"></div>
 </dialog>
 
 <!-- 绑定到本服务端 · 二次确认 -->

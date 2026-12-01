@@ -21,6 +21,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
+from astrbot.api import logger as astrbot_logger
 from astrbot.api.event import filter, AstrMessageEvent
 from astrbot.api.message_components import Plain
 from astrbot.api.provider import ProviderRequest
@@ -501,6 +502,9 @@ class McControlPlugin(Star):
 
     def __init__(self, context: Context, config: dict | None = None):
         super().__init__(context)
+        # AstrBot 4.26.0 的 Star 尚未提供插件专用日志器。
+        if not hasattr(self, "logger"):
+            self.logger = astrbot_logger
         self.config = config if isinstance(config, dict) else {}
         #: v0.24.8（2026-10-21 真机）：最近一次跟本插件交互的会话 UMO。
         #: 播报目标全部失效时，`_send_to_targets` 回退推送到这里。

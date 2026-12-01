@@ -86,7 +86,7 @@ MUTATIONS = (
     ),
     Mutation(
         "P7", "删除 JSONL 写入", CORE,
-        "_write_audit(audit, actor, result)", "pass",
+        "_write_audit(audit, actor, result, rcon=rcon)", "pass",
         "P7 一次写操作严格一行", BACKEND_TEST, "test_p07_all_dispatched_writes_are_audited",
     ),
     Mutation(
@@ -162,15 +162,15 @@ MUTATIONS = (
     Mutation(
         "P11", "文件无详情时填空串", CORE,
         '_UNKNOWN = "未知"', '_UNKNOWN = ""',
-        "P11 未配置目录时详情必须明写未知", BACKEND_TEST,
-        "test_p11_remote_banlist_preserves_runtime_names_and_unknown_details",
+        "P11 本地文件无详情时必须明写未知", BACKEND_TEST,
+        "test_p11_local_missing_file_details_stay_explicit",
     ),
     Mutation(
         "P11", "改用文件作为名单来源", CORE,
         '        names = list(listed["players"])',
         '        names = [str(r["name"]) for r in (details or {}).values() if isinstance(r.get("name"), str)]',
         "P11 名单来自运行时", BACKEND_TEST,
-        "test_p11_remote_banlist_preserves_runtime_names_and_unknown_details",
+        "test_p11_remote_banlist_preserves_runtime_names_and_wire_details",
     ),
     Mutation(
         "P11", "隐藏运行时与文件差异条数", CORE,
@@ -212,7 +212,7 @@ MUTATIONS = (
     ),
     Mutation(
         "WL", "玩家管理快照漏掉白名单", API,
-        '        result["whitelist"] = await player_admin.get_whitelist(self.plugin)\n',
+        '            result["whitelist"] = await player_admin.get_whitelist(self.plugin, rcon, target_is_current=target_is_current)\n',
         "",
         "WL 管理员快照缺少白名单", BACKEND_TEST,
         "test_whitelist_snapshot_preserves_complete_empty_and_failed_reads",
