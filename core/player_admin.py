@@ -14,7 +14,7 @@ from pathlib import Path
 from . import server_card
 from .command_result import CommandResult, classify_command_output
 from .log_watcher import LoginIpResult, LogWatcher
-from .rcon import RconError
+from .rcon import AsyncRcon, RconError, STALE_TARGET_NOTE
 from .skins import avatar_metadata
 from .strict_bool import strict_bool
 from .version_caps import ITEM_PREFLATTEN_CUTOVER, VersionInfo
@@ -176,26 +176,36 @@ class _Reply:
     blocked: str = ""
     may_have_run: bool = False
     verdict: CommandResult | None = None
+    sampled: bool = False
 
 
-def _guard(plugin, command: str) -> str:
-    return plugin._guard_command_for_version(command, source="web_player_admin")
+def _guard(plugin, command: str, *, source="web_player_admin") -> str:
+    return plugin._guard_command_for_version(command, source=source)
 
 
-async def _send(plugin, command: str, rcon=None) -> _Reply:
-    blocked = _guard(plugin, command)
+async def _send(
+    plugin, command: str, rcon=None, *, source="web_player_admin", sample=False, target_is_current=None,
+) -> _Reply:
+    if target_is_current is not None and not target_is_current():
+        return _Reply(rcon=rcon, error=STALE_TARGET_NOTE)
+    blocked = _guard(plugin, command, source=source)
     if blocked:
         return _Reply(blocked=blocked)
     try:
         if rcon is None:
             rcon = await plugin._get_rcon()
+        sampler = getattr(rcon, "sample", None) if sample else None
         # 默认空哨兵是 RCON 帧的结束标记。配置了非空命令时同样过版本守卫。
         probe = getattr(rcon, "probe_command", "")
-        if getattr(rcon, "end_mode", "") == "sentinel" and probe:
-            blocked = _guard(plugin, probe)
+        if sampler is None and getattr(rcon, "end_mode", "") == "sentinel" and probe:
+            blocked = _guard(plugin, probe, source=source)
             if blocked:
                 return _Reply(blocked=blocked)
-        raw = str(await rcon.command(command) or "")
+        if target_is_current is not None and isinstance(rcon, AsyncRcon):
+            output = await rcon.command(command, target_is_current=target_is_current)
+        else:
+            output = await (sampler or rcon.command)(command)
+        raw = str(output or "")
     except Exception as exc:  # RCON 连接、认证、超时均可能抛出异常。
         may_have_run = rcon is not None and (
             not isinstance(exc, RconError) or exc.command_may_have_run
@@ -210,7 +220,7 @@ async def _send(plugin, command: str, rcon=None) -> _Reply:
         boundary_confirmed=getattr(rcon, "last_boundary_confirmed", None),
         response_received=bool(getattr(rcon, "last_response_received", False)),
     )
-    return _Reply(rcon=rcon, raw=raw, verdict=verdict)
+    return _Reply(rcon=rcon, raw=raw, verdict=verdict, sampled=sampler is not None)
 
 
 def _status(state: str, note: str, raw: str) -> dict:
@@ -267,12 +277,13 @@ def _parse_whitelist(text: str) -> list[str] | None:
     return names if _valid_names(names, int(match[1])) else None
 
 
-async def _read_roster(plugin, command: str, rcon=None) -> dict:
-    reply = await _send(plugin, command, rcon)
+async def _read_roster(plugin, command: str, rcon=None, *, sample=False, display=False) -> dict:
+    reply = await _send(plugin, command, rcon, sample=sample)
     players = None
     online = None
     complete = reply.verdict is not None and reply.verdict.boundary_confirmed is not False
-    if complete and reply.verdict.status not in ("failed", "syntax_error"):
+    if (reply.verdict is not None and (complete or reply.sampled or display)
+            and reply.verdict.status not in ("failed", "syntax_error")):
         text = server_card.strip_color_codes(reply.raw).strip()
         if command == "list":
             online = server_card.parse_list_reply(text)
@@ -284,6 +295,10 @@ async def _read_roster(plugin, command: str, rcon=None) -> dict:
             players = _parse_ip_bans(text)
         else:
             players = _parse_whitelist(text)
+
+    if reply.sampled and players is None:
+        # 单帧的在线名单无法与头部人数核对时，回读整条响应。
+        return await _read_roster(plugin, command, reply.rcon, display=display)
 
     if reply.blocked:
         state, note = server_card.STATE_UNSUPPORTED, reply.blocked
@@ -299,6 +314,10 @@ async def _read_roster(plugin, command: str, rcon=None) -> dict:
     result = {"command": command, "players": players or [], **_status(state, note, reply.raw)}
     if command == "list":
         result.update(online=online["online"] if online else None, max=online["max"] if online else None)
+        if reply.sampled:
+            result["boundary_confirmed"] = False
+        elif reply.verdict is not None:
+            result["boundary_confirmed"] = reply.verdict.boundary_confirmed
     elif command in ("banlist players", "banlist ips"):
         result["boundary_confirmed"] = complete and reply.verdict.boundary_confirmed is True
     return result
@@ -354,13 +373,15 @@ def online_avatars(names: list[str]) -> dict[str, dict[str, str]]:
     return {name: avatar_metadata(name) for name in names if _PLAYER_NAME.fullmatch(name)}
 
 
-async def get_online(plugin) -> dict:
+async def get_online(plugin, *, management=False) -> dict:
     """在线名单及最近进服 IP。监听索引未命中时批量查询本地日志。"""
-    result = await _read_roster(plugin, "list")
+    result = await _read_roster(plugin, "list", sample=not management, display=True)
     players = result.get("players") or []
     if not players:
         return result
     result["avatars"] = online_avatars(players)
+    if management and result.get("boundary_confirmed") is not True:
+        return result
     details = await _lookup_player_ips(plugin, players)
     result["ip_details"] = details
     watcher = getattr(plugin, "_watcher", None)
@@ -380,9 +401,9 @@ async def get_whitelist(plugin) -> dict:
     return result
 
 
-async def _snapshot_ip_matches(plugin, target: str) -> dict:
+async def _snapshot_ip_matches(plugin, target: str, rcon=None) -> dict:
     """在写入前核对在线名单和这些玩家最近一次进服的地址。"""
-    roster = await _read_roster(plugin, "list")
+    roster = await _read_roster(plugin, "list", rcon)
     if roster["state"] not in (server_card.STATE_OK, server_card.STATE_EMPTY):
         return {"state": "unavailable", "players": []}
     players = roster["players"]
@@ -714,6 +735,10 @@ def _write_audit(stream, actor: str, result: dict) -> None:
         }
         if "ip_matches" in result:
             record["ip_matches"] = result["ip_matches"]
+        if "params" in result:
+            record["params"] = {"value": _redact(result["params"]["value"])}
+            if "rule" in result["params"]:
+                record["params"]["rule"] = _redact(result["params"]["rule"])
     stream.write(json.dumps(record, ensure_ascii=False) + "\n")
     stream.flush()
 
@@ -759,6 +784,11 @@ def get_audit(limit: int = 20) -> list[dict]:
                 record["player"], record["command"] = _audit_target(row)
                 record["actor"] = _redact(row["actor"])
                 record["raw_excerpt"] = _redact(row["raw_excerpt"])
+                params = row.get("params")
+                if row["action"].startswith("world_") and isinstance(params, dict) and isinstance(params.get("value"), str):
+                    record["params"] = {"value": _redact(params["value"])}
+                    if isinstance(params.get("rule"), str):
+                        record["params"]["rule"] = _redact(params["rule"])
                 matches = row.get("ip_matches")
                 if row["action"] == "ban_ip" and isinstance(matches, dict):
                     state, names = matches.get("state"), matches.get("players")
@@ -774,9 +804,9 @@ def get_audit(limit: int = 20) -> list[dict]:
     return rows
 
 
-async def _apply_action(plugin, result: dict) -> None:
+async def _apply_action(plugin, result: dict, rcon=None, *, target_is_current=None) -> None:
     command = result["command"]
-    reply = await _send(plugin, command)
+    reply = await _send(plugin, command, rcon, target_is_current=target_is_current)
     action = result["action"]
     if reply.blocked:
         result.update(_status(server_card.STATE_UNSUPPORTED, reply.blocked, reply.raw))
@@ -831,7 +861,8 @@ async def _apply_action(plugin, result: dict) -> None:
 
 
 async def run_action(
-    plugin, action, player, reason="", *, actor="webui", expected_command=None
+    plugin, action, player, reason="", *, actor="webui", expected_command=None,
+    rcon=None, target_is_current=None,
 ) -> dict:
     """在同一条 RCON 连接上执行、回读并记录审计。"""
     lock = getattr(plugin, "_player_admin_lock", None)
@@ -856,11 +887,11 @@ async def run_action(
                 result["ip_matches"] = {"state": "unavailable", "players": []}
                 try:
                     result["ip_matches"] = await asyncio.wait_for(
-                        _snapshot_ip_matches(plugin, normalize_ip(player)), timeout=8,
+                        _snapshot_ip_matches(plugin, normalize_ip(player), rcon), timeout=8,
                     )
                 except (asyncio.TimeoutError, OSError):
                     pass  # 关联未能完成，继续封禁并记录「无法核对」。
-            await _apply_action(plugin, result)
+            await _apply_action(plugin, result, rcon, target_is_current=target_is_current)
         except asyncio.CancelledError:
             result.update(_status(server_card.STATE_UNREACHABLE, "请求中断，操作结果未确认", result["raw"]))
             raise

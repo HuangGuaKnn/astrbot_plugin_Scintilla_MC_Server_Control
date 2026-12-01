@@ -80,7 +80,7 @@ from .core.log_watcher import (
     run_blocking_or_raise,
 )
 from .core.rcon import AsyncRcon, RconError, RconTimeoutError
-from .core.server_card import STATE_OK, probe_tps
+from .core.server_card import STATE_OK, probe_tps, tps_details, tps_value
 from .core.server_dir_check import format_check, inspect_server_dir
 from .core.version_caps import (
     ITEM_PREFLATTEN_CUTOVER,
@@ -116,6 +116,7 @@ from .core.tool_guard import (
     tolerant_tool,
 )
 from .core.hot_reload import (
+    clear_inactive_handlers,
     install_reload_patch,
     is_patch_installed,
     perform_hot_reload,
@@ -491,6 +492,10 @@ def _query_tool(fn):
     return fn
 
 
+# 必须在工具装饰器执行前清除已停用实例留下的处理器。
+clear_inactive_handlers(__name__)
+
+
 class McControlPlugin(Star):
     """AstrBot Minecraft 服务器控制插件（RCON + 服务器事件转发）。"""
 
@@ -506,6 +511,7 @@ class McControlPlugin(Star):
         )
         self._migrate_config_layout()
         self._rcon: AsyncRcon | None = None
+        self._rcon_generation = 0
         #: v0.22.5：RCON 实例的建连/重建互斥锁。reset 与 _get_rcon 共用一把锁，
         #: 避免「刚把旧实例摘掉、新连接还没建好」的空窗，也避免并发重建重复建连。
         #: （锁对象在无事件循环时创建是安全的：Python 3.10+ 起 asyncio.Lock 不再绑定
@@ -2067,6 +2073,7 @@ class McControlPlugin(Star):
         """
         async with self._rcon_lock:
             old = self._rcon
+            self._rcon_generation = getattr(self, "_rcon_generation", 0) + 1
             self._rcon = None
             if old is not None:
                 old.retire()
@@ -4257,21 +4264,14 @@ class McControlPlugin(Star):
     async def _query_tps_mspt(self, rcon: AsyncRcon) -> list[str]:
         """把共用探针的结果转成聊天消息。"""
         result = await probe_tps(self, rcon)
-        lines = []
-        source = f"（/{result.source}）" if result.source else ""
+        lines = [f"🐢 TPS/MSPT {tps_value(result)}"]
         if result.state == STATE_OK:
-            if result.tps_1m is not None:
-                lines.append(f"🐢 TPS：{result.tps_1m}{source}")
-            else:
-                lines.append("🐢 TPS：暂无读数")
-            if result.mspt is not None:
-                lines.append(f"⚡ MSPT：{result.mspt} ms{source}")
-            if result.running_note:
-                lines.append(result.running_note)
-            if result.note:
-                lines.append(result.note)
+            if details := tps_details(result):
+                lines.append(" · ".join(details))
         else:
-            lines.append(f"🐢 TPS/MSPT：{result.state_label}{source} · {result.note}")
+            source = f"（/{result.source}）" if result.source else ""
+            status = f"{result.state_label}{source}"
+            lines.append(f"{status} · {result.note}" if result.note else status)
         if diagnostics := result.diagnostics:
             lines.append(f"服务器原文：\n{diagnostics}")
         return lines

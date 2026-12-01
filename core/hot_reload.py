@@ -47,6 +47,7 @@ from typing import Any
 from astrbot.api import logger  # 规范要求：日志器必须来自 astrbot.api（不用标准库 logging）
 
 __all__ = [
+    "clear_inactive_handlers",
     "deep_clean",
     "install_reload_patch",
     "is_patch_installed",
@@ -54,6 +55,35 @@ __all__ = [
     "plugin_dirs_for",
     "uninstall_reload_patch",
 ]
+
+
+def clear_inactive_handlers(module_path: str) -> None:
+    """让本插件在启用时重新登记处理器，由 AstrBot 绑定新实例。"""
+    # 这段跑在**插件 import 期**（工具装饰器之前）。它一旦抛异常，后果不是"修复失效"，
+    # 而是**整个插件加载失败** —— 所以宁可放弃这次预清理，也绝不能崩。
+    # 2026-11-28：AstrBot 4.30 调整过若干内部路径，registry 形状随时可能变
+    #（`get_handlers_by_module_name` / `remove` 都可能搬家），按 AttributeError 一起兜。
+    try:
+        from astrbot.core.star.star import star_map
+        from astrbot.core.star.star_handler import star_handlers_registry
+
+        metadata = star_map.get(module_path)
+        if metadata is None or metadata.activated is not False:
+            return
+        previous = metadata.star_cls
+        if previous is not None and getattr(previous, "_terminated", False) is not True:
+            return
+
+        # 原生单插件 reload 对停用项跳过解绑。装饰器按全名复用缓存，其中的
+        # handler 可能仍是绑定旧实例的 partial，新工具会拿到它且丢失模块归属。
+        # 仅移除此模块的处理器，保留 Star 元数据供 AstrBot 完成加载及工具开关绑定。
+        for handler in star_handlers_registry.get_handlers_by_module_name(module_path):
+            star_handlers_registry.remove(handler)
+    except (ImportError, AttributeError) as exc:
+        logger.warning(
+            "[hot_reload] AstrBot 内部形状与预期不符（%s）：本次跳过停用实例的处理器预清理，"
+            "原生重新导入仍会建新实例，最坏情况需要手动重载一次。", exc.__class__.__name__,
+        )
 
 _PATCH_FLAG = "_astrbot_mc_hot_reload_patch"
 _ORIG_ATTR = "_astrbot_mc_original_reload"

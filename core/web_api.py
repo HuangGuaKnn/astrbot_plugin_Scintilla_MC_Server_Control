@@ -6,20 +6,23 @@
 """
 from __future__ import annotations
 
+import hmac
 import json
 import re
+import secrets
 import time
+from functools import wraps
 from pathlib import Path
 
 from astrbot.api.web import request, json_response
 
 from .agent_prompts import AGENT_ORDER, AGENT_SPECS, describe_agents
 from .command_result import classify_command_output, parse_daytime_reply
-from . import player_admin, server_card, web_console
+from . import player_admin, server_card, web_console, world_admin
 from .knowledge_base import knowledge_length_error, normalize_status
 from .log_watcher import run_blocking
 from .strict_bool import parse_bool, strict_bool
-from .rcon import IDLE_PROBE
+from .rcon import IDLE_PROBE, RconError, STALE_TARGET_NOTE
 from .server_dir_check import format_check, inspect_server_dir
 from .tool_guard import HINT_MODES, HINT_TOPIC_KEYWORDS
 from .version_caps import ITEM_SYNTAX_CHOICES
@@ -115,6 +118,7 @@ class McControlWebApi:
 
     def __init__(self, plugin) -> None:
         self.plugin = plugin
+        self._confirmation_key = secrets.token_bytes(32)
 
     @staticmethod
     def _str_field(data: dict, key: str, *, required: bool = False) -> tuple[str, str]:
@@ -164,8 +168,20 @@ class McControlWebApi:
 
     # ================= 注册 =================
 
+    def _while_active(self, handler):
+        @wraps(handler)
+        async def guarded(*args, **kwargs):
+            # AstrBot 停用时可能保留注册项，旧实例必须自己拒绝迟到请求。
+            if getattr(self.plugin, "_terminated", False):
+                return json_response({"ok": False, "error": "插件已停用或正在重载"}, status_code=503)
+            return await handler(*args, **kwargs)
+
+        return guarded
+
     def register(self) -> None:
-        reg = self.plugin.context.register_web_api
+        def reg(path, handler, methods, description):
+            self.plugin.context.register_web_api(path, self._while_active(handler), methods, description)
+
         reg(f"{PAGE_PREFIX}/state", self.get_state, ["GET"], "获取知识库状态")
         reg(f"{PAGE_PREFIX}/state/set", self.set_state, ["POST"], "修改知识库开关")
         reg(f"{PAGE_PREFIX}/settings", self.get_settings, ["GET"], "读取基础设置")
@@ -198,6 +214,9 @@ class McControlWebApi:
         reg(f"{PAGE_PREFIX}/server/status", self.get_server_status, ["GET"], "服务器实时状态")
         reg(f"{PAGE_PREFIX}/server/card", self.get_server_card, ["GET"], "实时服务器卡（四字段 · 四态）")
         reg(f"{PAGE_PREFIX}/server/broadcast", self.broadcast, ["POST"], "服务器广播")
+        reg(f"{PAGE_PREFIX}/world/status", self.world_status, ["GET"], "读取世界状态")
+        reg(f"{PAGE_PREFIX}/world/rules", self.world_rules, ["GET"], "按组读取游戏规则")
+        reg(f"{PAGE_PREFIX}/world/action", self.world_action, ["POST"], "执行或预览固定世界操作")
         reg(f"{PAGE_PREFIX}/player/action", self.player_action, ["POST"], "执行或预览玩家管理操作")
         reg(f"{PAGE_PREFIX}/player/audit", self.player_audit, ["GET"], "最近玩家操作审计")
         reg(f"{PAGE_PREFIX}/player/bans", self.player_bans, ["GET"], "封禁名单与玩家管理名单")
@@ -1428,6 +1447,83 @@ class McControlWebApi:
             status_code=403,
         )
 
+    async def world_status(self):
+        return json_response(await world_admin.snapshot(
+            self.plugin, admin=bool(self._player_admin_username()),
+            details=request.query.get("details") == "1",
+        ))
+
+    async def world_rules(self):
+        group = request.query.get("group", "common")
+        if group not in ("common", "advanced"):
+            return json_response({"ok": False, "error": "游戏规则分组无效"}, status_code=400)
+        return json_response(await world_admin.game_rules(
+            self.plugin, admin=bool(self._player_admin_username()), group=group,
+        ))
+
+    def _target_generation(self):
+        return (getattr(self.plugin, "_cfg_gen", lambda: 0)(),
+                getattr(self.plugin, "_rcon_generation", 0))
+
+    async def _action_target(self, scope, actor):
+        rcon = await self.plugin._get_rcon()
+        generation = self._target_generation()
+
+        def token_for(command):
+            # 旧插件实例、旧连接或旧配置签下的预览不会在当前目标上通过。
+            payload = json.dumps([scope, actor, command, id(rcon), generation]).encode("utf-8")
+            return hmac.new(self._confirmation_key, payload, "sha256").hexdigest()
+
+        def target_is_current():
+            return (not getattr(self.plugin, "_terminated", False)
+                    and self._target_generation() == generation
+                    and getattr(self.plugin, "_rcon", rcon) is rcon)
+
+        return rcon, token_for, target_is_current
+
+    @staticmethod
+    def _preview_request(body, *, required):
+        preview = body.get("preview", False)
+        expected = body.get("expected_command")
+        token = body.get("preview_token")
+        if (not isinstance(preview, bool) or (expected is not None and not isinstance(expected, str))
+                or (token is not None and (not isinstance(token, str) or not re.fullmatch("[0-9a-f]{64}", token)))):
+            raise ValueError("预览参数格式无效")
+        if not preview and (required or expected is not None or token is not None) and not (expected and token):
+            raise ValueError("请先预览并确认操作。本次操作未发送")
+        return preview, expected, token
+
+    async def world_action(self):
+        actor = self._player_admin_username()
+        if not actor:
+            return self._player_admin_forbidden()
+        body, error = await self._body()
+        if error:
+            return json_response({"ok": False, "error": error}, status_code=400)
+        action = body.get("action")
+        try:
+            required = isinstance(action, str) and action in world_admin.CONFIRM_ACTIONS
+            preview, expected, token = self._preview_request(body, required=required)
+            rcon, token_for, target_is_current = None, None, None
+            if preview or token:
+                rcon, token_for, target_is_current = await self._action_target("world", actor)
+                if not preview and not hmac.compare_digest(token, token_for(expected)):
+                    return json_response({"ok": False, "error": STALE_TARGET_NOTE})
+            result = await world_admin.run_action(
+                self.plugin, action, body.get("value"), actor=actor,
+                preview=preview, expected_command=expected, rule_key=body.get("rule"),
+                rcon=rcon, target_is_current=target_is_current,
+            )
+            if preview and result["ok"]:
+                if not target_is_current():
+                    return json_response({"ok": False, "error": STALE_TARGET_NOTE})
+                result["preview_token"] = token_for(result["command"])
+        except ValueError as exc:
+            return json_response({"ok": False, "error": str(exc)}, status_code=400)
+        except RconError as exc:
+            return json_response({"ok": False, "error": str(exc)})
+        return json_response(result)
+
     async def player_action(self):
         actor = self._player_admin_username()
         if not actor:
@@ -1439,19 +1535,23 @@ class McControlWebApi:
         action = body.get("action")
         player = body.get("player")
         reason = body.get("reason", "")
-        preview = body.get("preview", False)
-        expected = body.get("expected_command")
-        if not isinstance(preview, bool) or (expected is not None and not isinstance(expected, str)):
-            return json_response({"ok": False, "error": "预览参数格式无效"}, status_code=400)
         try:
+            preview, expected, token = self._preview_request(body, required=True)
+            rcon, token_for, target_is_current = await self._action_target("player", actor)
             if preview:
                 command = player_admin.build_command(action, player, reason, self.plugin._resolve_version_info())
-                return json_response({"ok": True, "action": action, "player": player, "command": command})
+                return json_response({"ok": True, "action": action, "player": player, "command": command,
+                                      "preview_token": token_for(command)})
+            if not hmac.compare_digest(token, token_for(expected)):
+                return json_response({"ok": False, "error": STALE_TARGET_NOTE})
             result = await player_admin.run_action(
                 self.plugin, action, player, reason, actor=actor, expected_command=expected,
+                rcon=rcon, target_is_current=target_is_current,
             )
         except ValueError as exc:
             return json_response({"ok": False, "error": str(exc)}, status_code=400)
+        except RconError as exc:
+            return json_response({"ok": False, "error": str(exc)})
         return json_response(result)
 
     async def player_audit(self):
@@ -1470,7 +1570,7 @@ class McControlWebApi:
         if not self._player_admin_username():
             return self._player_admin_forbidden()
         result = await player_admin.get_bans(self.plugin)
-        result["online"] = await player_admin.get_online(self.plugin)
+        result["online"] = await player_admin.get_online(self.plugin, management=True)
         result["whitelist"] = await player_admin.get_whitelist(self.plugin)
         return json_response({"ok": True, "authorized": True, **result})
 

@@ -57,7 +57,7 @@ from __future__ import annotations
 
 import re
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from .command_result import (
@@ -288,7 +288,7 @@ def _field(
 
 def _unreachable_fields(reason: str) -> list[dict]:
     return [
-        _field(key, STATE_UNREACHABLE, "—", note=reason)
+        _field(key, STATE_UNREACHABLE, "—/—" if key == "tps" else "—", note=reason)
         for key, _label, _src in FIELD_SPECS
         if key != "version"
     ]
@@ -297,34 +297,51 @@ def _unreachable_fields(reason: str) -> list[dict]:
 # ===================== 各字段探针 =====================
 
 
-async def _probe(rcon, command: str) -> tuple[str, str]:
-    """跑一条探针，返回 ``(原文, 异常文本)`` —— 异常不往上抛，交给状态机判。"""
+async def _probe(rcon, command: str, *, sample=True) -> tuple[str, str, bool, bool | None]:
+    """返回原文、异常、是否只读首帧及本次响应的边界状态。"""
+    sampler = getattr(rcon, "sample", None) if sample else None
+    sampled = sampler is not None
     try:
-        return str(await rcon.command(command) or ""), ""
+        raw = str(await (sampler or rcon.command)(command) or "")
+        return raw, "", sampled, _probe_boundary(rcon, sampled)
     except Exception as e:  # noqa: BLE001 —— 探针失败是**状态**，不是崩溃
-        return "", f"{type(e).__name__}: {e}".strip()
+        return "", f"{type(e).__name__}: {e}".strip(), False, None
+
+
+def _probe_boundary(rcon, sampled: bool) -> bool | None:
+    return False if sampled else getattr(rcon, "last_boundary_confirmed", None)
 
 
 async def _probe_online(rcon) -> dict:
-    raw, err = await _probe(rcon, "list")
+    raw, err, sampled, boundary = await _probe(rcon, "list")
     parsed = parse_list_reply(raw) if not err else None
+    if sampled and (parsed is None or len(parsed["players"]) != parsed["online"]):
+        raw, err, _, boundary = await _probe(rcon, "list", sample=False)
+        parsed = parse_list_reply(raw) if not err else None
     if parsed is not None:
         online, maxp = parsed["online"], parsed["max"]
         value = f"{online} / {maxp}" if maxp else str(online)
         state = STATE_EMPTY if online == 0 else STATE_OK
         note = "服务器当前没有玩家在线 —— 空服是正常状态，不是错误" if state == STATE_EMPTY else ""
-        return _field("online", state, value, note=note, raw=raw,
-                      extra={"online": online, "max": maxp, "players": parsed["players"]})
+        extra = {"online": online, "max": maxp, "players": parsed["players"]}
+        if boundary is False:
+            extra["boundary_confirmed"] = False
+            note = f"{note} · 响应边界未确认" if note else "响应边界未确认"
+        return _field("online", state, value, note=note, raw=raw, extra=extra)
     state, note = judge_reply("list", raw, parsed=False, error=err)
     return _field("online", state, "—", note=note, raw=raw)
 
 
 async def _probe_daytime(rcon) -> dict:
-    raw, err = await _probe(rcon, "time query daytime")
+    raw, err, _, boundary = await _probe(rcon, "time query daytime")
     ticks = parse_daytime_reply(raw) if not err else None
     if ticks is not None:
-        return _field("daytime", STATE_OK, f"{daytime_clock(ticks)}", note=f"{ticks} tick（0 tick = 清晨 06:00）",
-                      extra={"ticks": ticks})
+        note = f"{ticks} tick（0 tick = 清晨 06:00）"
+        extra = {"ticks": ticks}
+        if boundary is False:
+            extra["boundary_confirmed"] = False
+            note += " · 响应边界未确认"
+        return _field("daytime", STATE_OK, f"{daytime_clock(ticks)}", note=note, extra=extra)
     state, note = judge_reply("time query daytime", raw, parsed=False, error=err)
     return _field("daytime", state, "—", note=note, raw=raw)
 
@@ -360,6 +377,9 @@ class TpsProbe:
     mspt: float | None = None
     behind_ticks: int | None = None
     percentiles: str = ""
+    boundary_confirmed: bool | None = None
+    tps_source: str = ""
+    mspt_source: str = ""
 
     @property
     def state_label(self) -> str:
@@ -404,8 +424,8 @@ def _has_local_spark(plugin) -> bool:
     return False
 
 
-async def probe_tps(plugin, rcon=None) -> TpsProbe:
-    """按顺序采样 TPS/MSPT，返回第一条有效读数和已发生的全部尝试。"""
+async def probe_tps(plugin, rcon=None, *, sample=False) -> TpsProbe:
+    """按序查找读数。已有 TPS 时，只额外查询一次 /mspt。"""
     if rcon is None:
         try:
             rcon = await plugin._get_rcon()
@@ -415,15 +435,22 @@ async def probe_tps(plugin, rcon=None) -> TpsProbe:
             return TpsProbe(STATE_UNREACHABLE, note="RCON 未连接")
 
     attempts = []
+    tps_only = None
+    sampler = getattr(rcon, "sample", None) if sample else None
     for source in _TPS_COMMANDS:
+        if tps_only is not None and source != "mspt":
+            continue
+        sampled = sampler is not None and source != "forge tps"
         try:
-            raw = str(await rcon.command(source) or "")
+            raw = str(await (sampler if sampled else rcon.command)(source) or "")
         except Exception as e:  # noqa: BLE001
             raw = e.partial if isinstance(e, RconPartialResponseError) else ""
             attempts.append(TpsAttempt(source, raw, STATE_UNREACHABLE, f"{type(e).__name__}: {e}"))
-            if isinstance(e, ConnectionError) or getattr(e, "phase", None) == RconError.PHASE_CONNECT:
+            if (tps_only is not None or isinstance(e, ConnectionError)
+                    or getattr(e, "phase", None) == RconError.PHASE_CONNECT):
                 break
             continue
+        boundary = _probe_boundary(rcon, sampled)
         clean = normalize_reply(raw)
         values = parse_tps_output(source, raw)
         if _TPS_UNKNOWN_LINE.search(clean) or is_unknown_command_output(clean):
@@ -436,9 +463,27 @@ async def probe_tps(plugin, rcon=None) -> TpsProbe:
             state, note = judge_reply(source, clean, parsed=bool(values))
         attempts.append(TpsAttempt(source, raw, state, note))
         if state == STATE_OK:
+            if tps_only is not None:
+                return replace(tps_only, mspt=values["mspt"], mspt_source=source,
+                               attempts=tuple(attempts),
+                               boundary_confirmed=False if boundary is False else tps_only.boundary_confirmed)
             if "tps_1m" not in values and _has_local_spark(plugin):
                 note = _SPARK_NOTE
+            if boundary is False:
+                values["boundary_confirmed"] = False
+            if "tps_1m" in values:
+                values["tps_source"] = source
+                if "mspt" not in values:
+                    tps_only = TpsProbe(STATE_OK, source, raw, note, **values)
+                    continue
+            if "mspt" in values:
+                values["mspt_source"] = source
             return TpsProbe(STATE_OK, source, raw, note, tuple(attempts), **values)
+        if tps_only is not None:
+            break
+
+    if tps_only is not None:
+        return replace(tps_only, attempts=tuple(attempts), note=f"/mspt 补跳失败（{attempts[-1].note}）")
 
     priority = (STATE_UNRECOGNIZED, STATE_UNREACHABLE, STATE_EMPTY, STATE_UNSUPPORTED)
     selected = min(attempts, key=lambda attempt: priority.index(attempt.state))
@@ -455,43 +500,65 @@ async def probe_tps(plugin, rcon=None) -> TpsProbe:
     return TpsProbe(state, selected.source, selected.raw, note, tuple(attempts))
 
 
+def tps_value(result: TpsProbe) -> str:
+    tps = f"{result.tps_1m:.1f}" if result.tps_1m is not None else "—"
+    mspt = f"{result.mspt:.1f} ms" if result.mspt is not None else "—"
+    return f"{tps}/{mspt}"
+
+
+def tps_details(result: TpsProbe) -> list[str]:
+    notes: list[str] = []
+    if result.tps_1m is not None:
+        source = result.tps_source or result.source
+        if source == "forge tps":
+            notes.append("全服汇总 TPS（/forge tps，Overall）")
+        else:
+            windows = zip(("1 分钟", "5 分钟", "15 分钟"), (result.tps_1m, result.tps_5m, result.tps_15m))
+            averages = " / ".join(f"{window} {number:.1f}" for window, number in windows if number is not None)
+            notes.append(f"TPS 均值（/{source}）{averages}")
+        if any(n is not None and n < 18.0 for n in (result.tps_1m, result.tps_5m, result.tps_15m)):
+            notes.append("低于 18，服务端可能吃力")
+    elif result.mspt is not None:
+        notes.append("TPS 暂无读数")
+    if result.mspt is not None:
+        source = result.mspt_source or result.source
+        windows = {"mspt": "1 分钟均值", "tick query": "约 5 秒样本", "forge tps": "全服平均 tick 耗时"}
+        notes.append(f"MSPT（/{source}，{windows.get(source, '采样窗口未标明')}）")
+        if result.mspt > 50:
+            notes.append("MSPT 超过 50 ms，已超出维持 20 TPS 的单刻时间预算")
+    if result.behind_ticks is not None:
+        notes.append(result.running_note)
+    if result.note:
+        notes.append(result.note)
+    if result.boundary_confirmed is False:
+        notes.append("响应边界未确认")
+    return notes
+
+
 def _tps_field(result: TpsProbe) -> dict:
     extra = {"attempts": [asdict(attempt) for attempt in result.attempts]}
     if result.source:
         extra["source"] = f"/{result.source}"
-    value = "—"
-    notes = []
+    if result.tps_source:
+        extra["tps_source"] = f"/{result.tps_source}"
+    if result.mspt_source:
+        extra["mspt_source"] = f"/{result.mspt_source}"
     if result.tps_1m is not None:
         nums = (result.tps_1m, result.tps_5m, result.tps_15m)
-        value = " / ".join(f"{n:.1f}" for n in nums if n is not None)
         extra["tps"] = dict(zip(("1m", "5m", "15m"), nums))
         extra["low"] = any(n is not None and n < 18.0 for n in nums)
-        if result.source == "forge tps":
-            notes.append("全服汇总 TPS（Overall）")
-        elif result.tps_5m is not None:
-            notes.append(" / ".join(window for window, n in zip(("1 分钟", "5 分钟", "15 分钟"), nums)
-                                    if n is not None) + "均值")
-        if extra["low"]:
-            notes.append("低于 18，服务端可能吃力")
-    elif result.mspt is not None:
-        value = f"MSPT {result.mspt} ms"
-        notes.append("TPS 暂无读数")
-        if result.source == "mspt":
-            notes.append("1 分钟 MSPT 均值")
     if result.mspt is not None:
         extra["mspt"] = result.mspt
-        if result.tps_1m is not None:
-            notes.append(f"MSPT {result.mspt} ms")
+        extra["mspt_high"] = result.mspt > 50
     if result.behind_ticks is not None:
         extra["behind_ticks"] = result.behind_ticks
-        notes.append(result.running_note)
     if result.percentiles:
         extra["percentiles"] = result.percentiles
-    if result.note:
-        notes.append(result.note)
+    if result.boundary_confirmed is False:
+        extra["boundary_confirmed"] = False
     if diagnostics := result.diagnostics:
         extra["raw"] = diagnostics
-    return _field("tps", result.state, value, note=" · ".join(notes), extra=extra)
+    return _field("tps", result.state, tps_value(result), note=" · ".join(tps_details(result)), extra=extra)
 
 
 def _version_field(plugin) -> dict:
@@ -607,7 +674,8 @@ async def sample_with(rcon, plugin) -> dict:
     version = _version_field(plugin)
     if rcon is None:
         return build_payload(_unreachable_fields("RCON 未连接") + [version], rcon_connected=False)
-    fields = [await _probe_online(rcon), await _probe_daytime(rcon), _tps_field(await probe_tps(plugin, rcon))]
+    fields = [await _probe_online(rcon), await _probe_daytime(rcon),
+              _tps_field(await probe_tps(plugin, rcon, sample=True))]
     return build_payload(fields + [version], rcon_connected=True)
 
 

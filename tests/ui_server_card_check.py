@@ -123,6 +123,7 @@ def check_beta_tag(page):
 def check_server_tabs(page) -> None:
     content = {
         "monitor": ("#sv_status", "#sv_events"),
+        "world": ("#world_dimensions", "#world_settings", "#world_info"),
         "players": ("#sv_players", "#sv_ban_card"),
         "tools": ("#bc_modes", "#bc_text_color"),
         "audit": ("#sv_audit_card",),
@@ -144,19 +145,19 @@ def check_server_tabs(page) -> None:
 
     check_selection("monitor")
     tabs.first.press("ArrowRight")
-    check_selection("players")
+    check_selection("world")
     expect(tabs.nth(1)).to_be_focused()
     tabs.nth(1).press("End")
     check_selection("audit")
     expect(tabs.last).to_be_focused()
     tabs.last.press("ArrowLeft")
     check_selection("tools")
-    expect(tabs.nth(2)).to_be_focused()
-    tabs.nth(2).press("Home")
+    expect(tabs.nth(3)).to_be_focused()
+    tabs.nth(3).press("Home")
     check_selection("monitor")
     expect(tabs.first).to_be_focused()
 
-    tabs.nth(2).click()
+    tabs.nth(3).click()
     check_selection("tools")
     page.locator('button.tab[data-page="overview"]').click()
     page.locator("#page_overview").get_by_role("button", name="查看全部 →").click()
@@ -415,6 +416,50 @@ def check_page_lifecycle(page):
     print("[PASS] pagehide 取消在飞请求、停止轮询，pageshow 恢复当前面板")
 
 
+def check_tps_mspt_pairs(page, show) -> None:
+    cases = (
+        (
+            {**f("tps", "TPS", "ok", "正常", "20.0/7.0 ms", "/forge tps",
+                 "全服汇总 TPS（Overall） · MSPT 平均 tick 耗时"),
+             "tps_source": "/forge tps", "mspt_source": "/forge tps"},
+            "/forge tps",
+        ),
+        (
+            {**f("tps", "TPS", "ok", "正常", "20.0/99.0 ms", "/tps",
+                 "TPS 1 分钟 20.0 · 5 分钟 19.9 · 15 分钟 19.8 · MSPT 1 分钟均值 · MSPT 高于 50 ms"),
+             "tps_source": "/tps", "mspt_source": "/mspt", "mspt_high": True},
+            "TPS /tps · MSPT /mspt",
+        ),
+        (
+            {**f("tps", "TPS", "ok", "正常", "20.0/—", "/tps",
+                 "TPS 1 分钟 20.0 · 5 分钟 19.9 · 15 分钟 19.8 · /mspt 补跳失败"),
+             "tps_source": "/tps"},
+            "/tps",
+        ),
+        (
+            {**f("tps", "TPS", "ok", "正常", "—/1.7 ms", "/tick query", "TPS 暂无读数 · MSPT 约 5 秒样本"),
+             "mspt_source": "/tick query"},
+            "/tick query",
+        ),
+        (
+            f("tps", "TPS", "unsupported", "该世代不支持", "—/—", "/tps",
+              "该世代不支持 TPS 查询。已试：/tps、/forge tps、/mspt、/tick query"),
+            "/tps",
+        ),
+    )
+    tps = page.locator('#sv_status .sc-row[data-key="tps"]')
+    for field, expected_source in cases:
+        show(payload_for(card("ok", "正常", "服务器状态", [ONLINE_OK, DAY_OK, field, VER_OK])),
+             '#sv_status .sc-row[data-key="tps"]')
+        expect(tps.locator(".sc-val"), "监控 TPS/MSPT 必须保持后端成对主值").to_have_text(field["value"])
+        expect(tps.locator(".sc-k b")).to_have_text("TPS/MSPT")
+        expect(tps.locator(".sc-src"), "监控 TPS/MSPT 必须分别标明不同命令来源").to_have_text(expected_source)
+        expect(tps.locator(".sc-note")).to_have_text(field["note"])
+        expect(tps.locator(".badge")).to_have_text(field["state_label"])
+        assert tps.evaluate("node => node.hasAttribute('data-mspt-high')") is field.get("mspt_high", False), \
+            "监控 MSPT 高负载须有独立强调"
+
+
 def main() -> None:
     state = {"payload": {**LEGACY, "version_caps": CAPS}}
 
@@ -518,6 +563,7 @@ def main() -> None:
         expect(row("tps").locator(".sc-note")).to_contain_text("7.032 ms")
         expect(row("tps").locator(".sc-raw")).to_contain_text("<span>样本</span>")
         assert row("tps").locator(".sc-raw span").count() == 0
+        check_tps_mspt_pairs(page, show)
 
         # ---- 4) 连不上：卡片照样画，版本字段仍可用 ----
         show(payload_for(CARD_UNREACHABLE, ok=False, error="RCON 连接失败：拒绝连接"),

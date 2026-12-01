@@ -14,7 +14,7 @@ from _paths import PLUGIN_DIR, UI_LAUNCH_KWARGS
 from _ui_page import API_GLOB, PAGE_URL, VIEWPORT, fulfill, split_url
 from playwright.sync_api import TimeoutError, expect, sync_playwright
 
-ONLINE_OK = {"state": "ok", "players": ["Alex"], "online": 1, "max": 20}
+ONLINE_OK = {"state": "ok", "players": ["Alex"], "online": 1, "max": 20, "boundary_confirmed": True}
 BAN = {
     "name": "Steve", "reason": "违反服务器守则", "created": "2026-11-17 00:00:00 +0000",
     "source": "Server", "expires": "forever", "detail_available": True,
@@ -134,7 +134,8 @@ class Scenario:
             if action in ("ban", "ban_ip") and body.get("reason"):
                 command += f" {body['reason']}"
             if body.get("preview"):
-                fulfill(route_obj, {"ok": True, "action": action, "player": player, "command": command})
+                fulfill(route_obj, {"ok": True, "action": action, "player": player, "command": command,
+                                    "preview_token": "preview:" + command})
                 return
             if self.reject_write:
                 fulfill(route_obj, self.reject_write)
@@ -271,6 +272,21 @@ def check_disabled(scenario):
     print("[PASS] P8 空服、回包异常、连不上和名单不完整时操作禁用")
 
 
+def check_unconfirmed_online(scenario):
+    scenario.online = {**ONLINE_OK, "players": ["Ale"], "boundary_confirmed": False}
+    scenario.whitelist = {"state": "empty", "players": []}
+    scenario.open()
+    online = scenario.page.locator("#sv_players")
+    expect(online.locator(".ply")).to_have_text("Ale")
+    assert online.locator("button").count() == 0, "F4 未确认的名字不能用于行内管理"
+    expect(online).to_contain_text("名单边界尚未确认")
+    scenario.online = dict(ONLINE_OK)
+    scenario.refresh()
+    expect(online.locator(".ply")).to_have_text("Alex")
+    expect(online.locator("button[data-action]")).to_have_count(3)
+    print("[PASS] F4 未确认的名单仍显示名字，完整核验后才开放操作")
+
+
 def check_no_ip(scenario):
     scenario.bans["items"][0]["reason"] = f"违规原因 {IPV4} / {IPV6}"
     scenario.event_detail = f"事件文本 {IPV4} / {IPV6}"
@@ -304,6 +320,7 @@ def submit(scenario, button, player, command):
     writes = [post for post in scenario.posts if not post.get("preview")]
     assert len(writes) == before + 1 and writes[-1]["expected_command"] == command, \
         "确认后须执行且只执行一次所展示的命令"
+    assert writes[-1].get("preview_token") == "preview:" + command, "F1 玩家确认必须带回预览令牌"
     return writes[-1]
 
 
@@ -441,6 +458,7 @@ def check_manual_ban(scenario):
     assert writes == [{
         "action": "ban", "player": "Offline_42", "reason": "违反守则",
         "expected_command": "ban Offline_42 违反守则",
+        "preview_token": "preview:ban Offline_42 违反守则",
     }], "P14 只应提交一次针对输入的离线玩家 ID 的封禁"
     print("[PASS] P14 手动封禁支持 IPv4、IPv6 和离线玩家 ID，拒绝非法输入，确认后才写入")
 
@@ -476,7 +494,7 @@ def check_player_ip(scenario):
     没有记录的玩家必须明写「IP 未知」且**不给按钮** —— 监听开始前就在线、代理服、
     非 ASCII 名都会走到这条路。猜一个地址比不给更糟。
     """
-    scenario.online = {"state": "ok", "players": ["Alex", "Steve"], "online": 2, "max": 20,
+    scenario.online = {**ONLINE_OK, "players": ["Alex", "Steve"], "online": 2,
                        "ips": {"Alex": "192.0.2.9", "Steve": ""}}
     scenario.open()          # 必须先打开页面（main 里各 case 自己负责）
     scenario.select("players")
@@ -496,7 +514,7 @@ def check_player_ip(scenario):
 
 def check_online_actions(scenario):
     """P16：所有在线行的动作集合准确，解封和 IP 封禁留在封禁名单区。"""
-    scenario.online = {"state": "ok", "players": ["Alex", "Steve"], "online": 2, "max": 20,
+    scenario.online = {**ONLINE_OK, "players": ["Alex", "Steve"], "online": 2,
                        "ips": {"Steve": IPV4}}
     scenario.whitelist = {"state": "ok", "players": ["aLeX"]}
     scenario.open()
@@ -585,7 +603,7 @@ def check_remote_ip_search(scenario):
 
 
 def check_ip_search_details(scenario):
-    scenario.online = {"state": "ok", "players": ["Alex", "Steve", "Morgan"], "online": 3, "max": 20,
+    scenario.online = {**ONLINE_OK, "players": ["Alex", "Steve", "Morgan"], "online": 3,
                        "ip_details": {
                            "Alex": {"state": "found", "ip": "127.0.0.1", "scope": "loopback", "can_ban": True,
                                     "source": "logs/2026-11-20-1.log.gz", "joined_at": "2026-11-20T12:34:56"},
@@ -948,7 +966,7 @@ def check_player_avatars(scenario):
     account_key, missing_key, corrupt_key, equal_key = [name.lower() for name in names]
     models = dict(zip(names, ("steve", "alex", "steve", "steve")))
     avatar_fields = {name: {"default_model": model} for name, model in models.items()}
-    scenario.online = {"state": "ok", "players": names, "online": len(names), "avatars": avatar_fields}
+    scenario.online = {**ONLINE_OK, "players": names, "online": len(names), "avatars": avatar_fields}
     pngs = {
         account_key: b64decode(account["png"]),
         missing_key: b64decode(placeholder["png"]),
@@ -1118,6 +1136,7 @@ def check_player_avatars(scenario):
 
 
 CASES = {"P1": check_four_states, "P6": check_permission, "P8": check_disabled,
+         "F4": check_unconfirmed_online,
          "P9": check_no_ip, "P10": check_rejection, "P11": check_ban_rendering, "P12": check_unban,
          "G1": check_verified_banlist,
          "P14": check_manual_ban, "P15": check_player_ip, "P16": check_online_actions,

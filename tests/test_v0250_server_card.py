@@ -281,13 +281,15 @@ def part_five() -> None:
         "list": "There are 2 of a max of 20 players online: Steve, Alex",
         "time query daytime": "The time is 593",
         "tps": "§6TPS from last 1m, 5m, 15m: §a20.0§r, §a19.9§r, §a19.8",
+        "mspt": "Server tick times (avg/min/max) from last 5s, 10s, 1m: 7.0/1.0/10.0, 7.0/1.0/10.0, 7.0/1.0/10.0",
     })))
     fa = _by_key(a)
     check("A 全正常 → overall ok", a["overall"] == SC.STATE_OK, a["overall"])
     check("A 在线人数 2 / 20", fa["online"]["value"] == "2 / 20", fa["online"]["value"])
     check("A 游戏内时间给的是墙上时间 06:35",
           fa["daytime"]["value"] == "06:35", fa["daytime"]["value"])
-    check("A TPS 三个值都在", fa["tps"]["value"] == "20.0 / 19.9 / 19.8", fa["tps"]["value"])
+    check("A TPS 三个值都在", fa["tps"]["tps"] == {"1m": 20.0, "5m": 19.9, "15m": 19.8}
+          and fa["tps"]["value"] == "20.0/7.0 ms", fa["tps"])
     check("A 版本字段带世代人话",
           "物品组件世代" in fa["version"]["note"], fa["version"]["note"])
     check("A 每项都标了采样来源",

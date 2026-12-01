@@ -12,7 +12,7 @@ RCON 协议（Source RCON Protocol）帧结构：
     * **可靠的响应结束边界（结束哨兵）**：RCON 协议本身**没有**「响应到此结束」
       的标记，所以「静默多久算读完」永远只是猜测 —— 首包后 220ms 才到次包、
       或次包只先到了半截，都会被猜错。v0.22.3 默认改用 **结束哨兵（sentinel）**：
-      发完真实命令后紧跟一条无害探测命令；服务端按序处理命令、TCP 按序送达，
+      收到真实命令的首个响应后再发一条无害探测命令；服务端按序处理命令、TCP 按序送达，
       于是「命令响应之后又收到探测命令的第一帧」等价于「上一条命令的响应已全部到达」，
       这是协议层可证的边界，与网络延迟、分包间隔、半包停顿都无关。
       **顺序是硬要求**：只有先收到本次命令的响应包（payload 可以为空），哨兵才算边界；
@@ -47,12 +47,17 @@ RCON 协议（Source RCON Protocol）帧结构：
       复用状态未知的连接。
     * **合法空响应**：确有收到响应包但内容为空 → 正常返回空字符串，与
       「没收到响应」是两件事。
+    * **只读取样**：固定的短查询可以在首个完整数据帧后返回，边界仍标记未确认。
+      只有本连接已取样的请求 ID 可跳过迟到的数据帧，普通命令的响应按各自 ID 收取。
 """
 from __future__ import annotations
 
 import asyncio
+import re
 import struct
 import time
+from collections import deque
+from collections.abc import Callable
 
 PACKET_LOGIN = 3
 PACKET_COMMAND = 2
@@ -78,6 +83,10 @@ MAX_PACKETS = 256
 
 #: 单个 RCON 包体的长度上限（防畸形长度字段）。
 MAX_PACKET_BYTES = 1024 * 1024
+STALE_TARGET_NOTE = "RCON 目标或配置已变化，请重新预览。本次操作未发送"
+
+_SAMPLE_COMMANDS = frozenset(("list", "time query daytime", "seed", "tps", "mspt", "tick query"))
+_SAMPLE_RULE = re.compile(r"gamerule (?:minecraft:)?[a-zA-Z0-9_]+")
 
 
 
@@ -187,6 +196,7 @@ class AsyncRcon:
         self._writer: asyncio.StreamWriter | None = None
         self._lock = asyncio.Lock()
         self._req_id = 0
+        self._sample_ids: deque[int] = deque(maxlen=MAX_PACKETS)
         self._connected = False
         self._connected_at = 0.0      # v0.24.9：建连时刻（诊断「连接年龄」用）
 
@@ -251,6 +261,9 @@ class AsyncRcon:
         try:
             await self._send_packet(req_id, PACKET_LOGIN, self.password)
             resp_id, resp_type, _ = await self._read_packet()
+        except asyncio.CancelledError:
+            self._close_socket()
+            raise
         except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError) as e:
             self._close_socket()
             raise RconError(
@@ -275,13 +288,18 @@ class AsyncRcon:
         self._connected_at = time.monotonic()
         return self
 
-    async def _send_packet(self, req_id: int, ptype: int, payload: str) -> None:
+    async def _send_packet(
+        self, req_id: int, ptype: int, payload: str, *, target_is_current: Callable[[], bool] | None = None,
+    ) -> None:
         data = payload.encode("utf-8")
         packet = (
             struct.pack("<iii", 10 + len(data), req_id, ptype)
             + data
             + b"\x00\x00"
         )
+        # 核对与写入间没有 await。排队和认证期间保存设置也不能放行旧确认。
+        if target_is_current is not None and not target_is_current():
+            raise RconError(STALE_TARGET_NOTE, phase=RconError.PHASE_CONNECT)
         assert self._writer is not None
         self._writer.write(packet)
         await self._writer.drain()
@@ -348,7 +366,24 @@ class AsyncRcon:
 
     # ------------------------------------------------------------ 命令事务
 
-    async def command(self, command: str, timeout: float | None = None) -> str:
+    async def _send_command_packet(
+        self, req_id: int, command: str, timeout: float, *, target_is_current: Callable[[], bool] | None = None,
+    ) -> None:
+        try:
+            await asyncio.wait_for(
+                self._send_packet(req_id, PACKET_COMMAND, command, target_is_current=target_is_current), timeout,
+            )
+        except asyncio.CancelledError:
+            self._close_socket()
+            raise
+        except (OSError, asyncio.TimeoutError) as e:
+            self._close_socket()
+            # write/drain 失败时命令可能已到达。即使失败的是哨兵，也不能按未发送处理。
+            raise RconError(f"RCON 发送失败: {e}", phase=RconError.PHASE_SEND) from e
+
+    async def command(
+        self, command: str, timeout: float | None = None, *, target_is_current: Callable[[], bool] | None = None,
+    ) -> str:
         """执行一条服务器命令，返回输出文本。
 
         串行化：整条事务（必要时建连认证 → 发送 → 读完响应）在同一把锁内完成，
@@ -362,9 +397,20 @@ class AsyncRcon:
             RconPartialResponseError—— 只收到部分响应、没等到可靠结束边界（结果未知）。
             RconError               —— 发送 / 读取失败、响应错乱等。
         """
+        return await self._execute(command, timeout, sample=False, target_is_current=target_is_current)
+
+    async def sample(self, command: str) -> str:
+        """只为固定的展示查询读取首个数据帧，保留未确认的结束边界。"""
+        if command not in _SAMPLE_COMMANDS and _SAMPLE_RULE.fullmatch(command) is None:
+            raise ValueError("只有固定的只读查询可以使用 RCON 取样")
+        return await self._execute(command, None, sample=True)
+
+    async def _execute(
+        self, command: str, timeout: float | None, *, sample: bool, target_is_current: Callable[[], bool] | None = None,
+    ) -> str:
         async with self._lock:
             try:
-                return await self._command_locked(command, timeout)
+                return await self._command_locked(command, timeout, sample=sample, target_is_current=target_is_current)
             finally:
                 # v0.22.5：本实例已被 reset 退役 → 用完立即释放，不留下无人认领的连接。
                 if self._retired:
@@ -387,7 +433,11 @@ class AsyncRcon:
         """
         return self._lock.locked()
 
-    async def _command_locked(self, command: str, timeout: float | None = None) -> str:
+    async def _command_locked(
+        self, command: str, timeout: float | None, *, sample: bool, target_is_current: Callable[[], bool] | None = None,
+    ) -> str:
+        if target_is_current is not None and not target_is_current():
+            raise RconError(STALE_TARGET_NOTE, phase=RconError.PHASE_CONNECT)
         if not self._connected or self._writer is None or self._reader is None:
             await self.connect()
         elif self._peer_closed():
@@ -405,26 +455,15 @@ class AsyncRcon:
         # 否则上一次的 True 会被超时路径沿用，让空响应冒充「已送达」。
         self.last_response_received = False
 
-        req_id = self._next_id()
-        probe_id: int | None = None
-        try:
-            await self._send_packet(req_id, PACKET_COMMAND, command)
-            if self.end_mode == "sentinel":
-                # 结束哨兵：紧跟一条无害探测命令。服务端按序处理命令、TCP 按序送达，
-                # 于是「收到哨兵的第一帧」= 「本次命令的响应已全部到达」。
-                probe_id = self._next_id()
-                await self._send_packet(probe_id, PACKET_COMMAND, self.probe_command)
-        except (OSError, asyncio.TimeoutError) as e:
-            self._close_socket()
-            # v0.22.7：write/drain 阶段失败 —— 数据**可能已经写出去一部分**，
-            # 命令可能已到达服务端。绝不能标 connect（那会让调用方判 failed 并重试）。
-            raise RconError(f"RCON 发送失败: {e}", phase=RconError.PHASE_SEND) from e
-
         budget = float(timeout or self.timeout)
         deadline = time.monotonic() + budget
+        req_id = self._next_id()
+        probe_id = self._next_id() if not sample and self.end_mode == "sentinel" else None
+        await self._send_command_packet(req_id, command, budget, target_is_current=target_is_current)
         chunks: list[str] = []
         probe_seen = False
         command_seen = False
+        discarded_samples = 0
 
         while True:
             remain = deadline - time.monotonic()
@@ -461,12 +500,16 @@ class AsyncRcon:
             if resp_id == req_id:
                 # 服务端已经处理到本次命令 —— 这是「顺序正确」的证据。
                 # 注意：非 PACKET_RESPONSE 类型也照样算证据（服务端确实回了这一条）。
+                first_response = not command_seen
                 command_seen = True
                 # v0.22.6：这是「命令确实送达并被服务端处理过」的唯一证据位。
                 # 与 last_boundary_confirmed 独立 —— idle 降级模式下本字段为 True
                 # 而边界为 False，此时消息类命令应报「已发送·边界未确认」。
                 self.last_response_received = True
                 if resp_type == PACKET_RESPONSE:
+                    if sample:
+                        self._sample_ids.append(req_id)
+                        return payload.strip("\x00").strip()
                     chunks.append(payload)
                     if len(chunks) > MAX_PACKETS:
                         self._close_socket()
@@ -474,7 +517,21 @@ class AsyncRcon:
                             f"RCON 响应包数超过上限 {MAX_PACKETS}，无法确认响应完整，连接已废弃",
                             phase=RconError.PHASE_READ,
                         )
+                if probe_id is not None and first_response:
+                    # Java RCON 的一些版本会在两个请求同时到达时关闭连接。
+                    # 首帧证明服务器已取走原请求，再发送哨兵，继续读取其余分片。
+                    remain = deadline - time.monotonic()
+                    if remain <= 0:
+                        break
+                    await self._send_command_packet(probe_id, self.probe_command, remain)
                 continue
+
+            if resp_type == PACKET_RESPONSE and resp_id in self._sample_ids:
+                discarded_samples += 1
+                if discarded_samples <= MAX_PACKETS:
+                    continue
+                self._close_socket()
+                raise RconError("RCON 迟到的取样分片超过包数上限，连接已废弃", phase=RconError.PHASE_READ)
 
             if probe_id is not None and resp_id == probe_id:
                 if not command_seen:
@@ -578,6 +635,7 @@ class AsyncRcon:
                 pass
         self._writer = None
         self._reader = None
+        self._sample_ids.clear()
         self._connected = False
 
     async def close(self) -> None:

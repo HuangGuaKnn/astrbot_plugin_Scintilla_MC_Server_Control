@@ -209,8 +209,8 @@ def v0340_cases():
         # v0.34.1 的监控自动刷新：三重可见性判定里最容易丢的是「浏览器页签在后台」，
         # 丢了之后页面在后台照样定时打服务端 —— 用户看不见，服务器却在被轮询。
         Case("R6", "后台时不暂停监控轮询", HTML,
-             'return mode !== "unknown" && !document.hidden',
-             'return mode !== "unknown"',
+             'function monitorIsVisible(){\n  return mode !== "unknown" && !document.hidden',
+             'function monitorIsVisible(){\n  return mode !== "unknown"',
              monitor, "浏览器页签进入后台后应停止轮询", baseline=monitor),
     ] + v0350_cases() + v0360_cases() + v0370_cases() + v0380_cases() + v0370_followup_cases() + v0371_cases()
 

@@ -154,7 +154,7 @@ main{padding:20px;max-width:1280px;margin:0 auto}
 :is(.grid,.pr-wrap)>.card+.card{margin-top:0}
 .server-nav{display:flex;align-items:center;justify-content:space-between;gap:10px 20px;flex-wrap:wrap;margin-bottom:18px}
 .server-nav .beta-tag{margin:0}
-.server-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;width:min(100%,440px);padding:4px;border:1px solid var(--border);border-radius:12px;background:var(--panel2)}
+.server-tabs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px;width:min(100%,440px);padding:4px;border:1px solid var(--border);border-radius:12px;background:var(--panel2)}
 .server-tabs button{min-height:40px;border:1px solid transparent;border-radius:8px;color:var(--dim);font-size:13px;font-weight:700}
 .server-tabs button:hover{color:var(--text);background:var(--panel3)}
 .server-tabs [aria-selected="true"]{color:var(--text);background:var(--panel3);border-color:var(--border2);box-shadow:inset 0 -2px var(--amber)}
@@ -163,6 +163,51 @@ main{padding:20px;max-width:1280px;margin:0 auto}
 #page_server .card h3{font-size:14px;letter-spacing:0}
 .server-monitor{grid-template-columns:minmax(0,1fr);gap:18px}
 .server-status-card{border-top:2px solid var(--border2)}
+.world-dimensions{width:100%;border-collapse:collapse;table-layout:fixed}
+.world-dimensions th,.world-dimensions td{text-align:left;padding:9px 6px;border-bottom:1px solid var(--border);vertical-align:top;overflow-wrap:anywhere}
+.world-dimensions thead th,.world-kv dt{font-size:12px;color:var(--dim);font-weight:600}
+.world-dimensions :is(th,td):nth-child(1){width:14%}
+.world-dimensions :is(th,td):nth-child(2){width:18%}
+.world-dimensions :is(th,td):nth-child(3){width:25%}
+.world-dimensions tbody tr:last-child :is(th,td){border-bottom:0}
+.world-buttons{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.world-buttons+.world-buttons{margin-top:7px}
+.world-kv{display:grid;grid-template-columns:minmax(88px,130px) minmax(0,1fr);margin:0}
+.world-kv :is(dt,dd){margin:0;padding:8px 4px;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+.world-kv :nth-last-child(-n+2){border-bottom:0}
+.world-kv .world-buttons:not(:empty){margin-top:6px}
+.world-settings-grid,.world-rules-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:0}
+@media(max-width:800px){.world-settings-grid,.world-rules-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:540px){.world-settings-grid,.world-rules-grid{grid-template-columns:minmax(0,1fr)}}
+.world-setting,.world-rule{min-width:0;padding:11px 12px;border:1px solid var(--border);border-radius:9px;background:var(--panel2)}
+.world-setting dt,.world-rule-name{font-size:12px;color:var(--dim);font-weight:700}
+.world-setting dd{margin:5px 0 0}
+.world-setting .world-buttons:not(:empty){margin-top:8px}
+#world_rules summary{color:var(--dim);font-weight:700}
+#world_rules summary:hover{color:var(--text);text-decoration:none}
+#world_rules>summary{padding:0}
+#world_rules[open]>summary{margin-bottom:11px}
+.world-rules-status{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.world-rules-status:empty{display:none}
+.world-rules-status button{margin-inline-start:auto}
+.world-rule code{display:block;color:var(--faint);font:11px var(--mono);overflow-wrap:anywhere;margin-top:2px}
+.world-rule-value{margin:7px 0 5px}
+.world-rule form{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.world-rule input[type=number]{width:108px;max-width:100%;border:1px solid var(--border2);border-radius:6px;padding:4px 7px;background:var(--panel);color:var(--text);font:12px var(--mono)}
+#world_rules_advanced{margin-top:14px}
+#world_rules_advanced>summary{padding:8px 12px;border:1px solid var(--border);border-radius:8px;background:var(--panel2)}
+#world_rules_advanced[open]>summary{margin-bottom:8px}
+.world-rules-compact{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:18px}
+.world-rule-compact{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 10px;padding:7px 0;border:0;border-bottom:1px solid var(--border);border-radius:0;background:none}
+.world-rule-compact .world-rule-content{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:5px 8px}
+.world-rule-compact .world-rule-value{margin:0}
+.world-rule-compact .world-rule-content.unavailable{grid-column:1 / -1;justify-content:flex-start}
+.world-rule-compact input[type=number]{width:96px}
+@media(max-width:800px){.world-rules-compact{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:360px){.world-rule-compact{grid-template-columns:minmax(0,1fr)}.world-rule-compact .world-rule-content{justify-content:flex-start}}
+.world-value{font:12px var(--mono)}
+.world-notes>div{margin-top:8px}
+#world_dialog code{display:block;padding:8px 10px;background:var(--panel2);border:1px solid var(--border);border-radius:7px;overflow-wrap:anywhere}
 .server-events-card{background:var(--panel2)}
 #sv_events{max-height:320px;overflow:auto}
 .server-tools{grid-template-columns:minmax(0,2fr) minmax(0,3fr);gap:18px;align-items:start}
@@ -460,6 +505,7 @@ textarea{min-height:76px;resize:vertical;font-family:var(--mono);font-size:11.5p
 .sc-metrics .sc-val{font-size:15px;text-align:left;overflow-wrap:anywhere}
 .sc-metrics .sc-row[data-key="online"] .sc-val{font-size:21px}
 .sc-metrics .sc-note{color:var(--dim)}
+.sc-metrics .sc-row[data-mspt-high] .sc-note{color:var(--warn);border-inline-start:2px solid var(--warn);padding-inline-start:6px}
 @media(max-width:900px){.sc-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:480px){.sc-metrics{grid-template-columns:minmax(0,1fr)}}
 .sc-raw{grid-column:1/-1;margin-top:3px;padding:6px 9px;border-radius:6px;border:1px solid var(--border);
@@ -1138,6 +1184,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;op
   <div class="server-nav">
     <div class="server-tabs" role="tablist" aria-label="服务器功能">
     <button type="button" id="server_tab_monitor" role="tab" data-server-tab="monitor" aria-controls="server_panel_monitor" aria-selected="true">监控</button>
+    <button type="button" id="server_tab_world" role="tab" data-server-tab="world" aria-controls="server_panel_world" aria-selected="false" tabindex="-1">世界</button>
     <button type="button" id="server_tab_players" role="tab" data-server-tab="players" aria-controls="server_panel_players" aria-selected="false" tabindex="-1">玩家</button>
     <button type="button" id="server_tab_tools" role="tab" data-server-tab="tools" aria-controls="server_panel_tools" aria-selected="false" tabindex="-1">工具</button>
     <button type="button" id="server_tab_audit" role="tab" data-server-tab="audit" aria-controls="server_panel_audit" aria-selected="false" tabindex="-1">审计</button>
@@ -1163,6 +1210,58 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;op
         <div id="sv_events" tabindex="0" aria-label="服务器事件流"><span class="muted">加载中…</span></div>
       </div>
     </div>
+  </section>
+
+  <section id="server_panel_world" class="server-panel" role="tabpanel" aria-labelledby="server_tab_world" tabindex="0" hidden>
+    <section class="card" aria-labelledby="world_dimensions">
+      <h3 id="world_dimensions"><span class="dot" style="background:var(--cyan)"></span>维度<span class="right" id="world_refresh_host"></span></h3>
+      <table class="world-dimensions">
+        <thead><tr><th scope="col">维度</th><th scope="col">时间</th><th scope="col">天气</th><th scope="col" id="world_actions_column" hidden>操作</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row">主世界</th><td id="world_daytime">—</td><td id="world_weather">—</td>
+            <td id="world_actions_cell" hidden>
+              <div class="world-buttons" id="world_time_buttons" role="group" aria-label="设置时间"></div>
+              <div class="world-buttons" id="world_weather_buttons" role="group" aria-label="设置天气"></div>
+            </td>
+          </tr>
+          <tr class="muted"><th scope="row">下界</th><td>固定</td><td>—</td><td class="world-dimension-note" hidden>时间由维度决定</td></tr>
+          <tr class="muted"><th scope="row">末地</th><td>固定</td><td>—</td><td class="world-dimension-note" hidden>时间由维度决定</td></tr>
+        </tbody>
+      </table>
+      <div class="world-notes" id="world_daytime_note"></div>
+      <div class="player-result" id="world_result" role="status"></div>
+    </section>
+    <section class="card" aria-labelledby="world_settings">
+      <h3 id="world_settings"><span class="dot" style="background:var(--amber)"></span>世界设置</h3>
+      <dl class="world-settings-grid">
+        <div class="world-setting"><dt>难度</dt><dd><span id="world_difficulty">—</span><div class="world-buttons" id="world_difficulty_buttons" role="group" aria-label="设置难度"></div></dd></div>
+        <div class="world-setting"><dt>默认游戏模式</dt><dd><span id="world_default_mode">—</span><div class="muted">启用强制游戏模式时也会立即影响在线玩家</div><div class="world-buttons" id="world_default_mode_buttons" role="group" aria-label="设置默认游戏模式"></div></dd></div>
+        <div class="world-setting"><dt>冻结时间</dt><dd><span id="world_freeze">—</span><div class="world-buttons" id="world_freeze_buttons" role="group" aria-label="设置冻结时间"></div></dd></div>
+      </dl>
+      <div class="world-notes" id="world_daylight_note"></div>
+      <div class="player-result" id="world_settings_result" role="status"></div>
+    </section>
+    <details class="card" id="world_rules" data-world-rule-group="common">
+      <summary>游戏规则</summary>
+      <div class="world-rules-status" id="world_rules_status"></div>
+      <div class="world-rules-grid" id="world_rules_list"></div>
+      <div class="player-result" id="world_rules_result" role="status"></div>
+      <details id="world_rules_advanced" data-world-rule-group="advanced">
+        <summary>更多规则</summary>
+        <div class="world-rules-status" id="world_rules_advanced_status"></div>
+        <div class="world-rules-compact" id="world_rules_advanced_list"></div>
+        <div class="player-result" id="world_rules_advanced_result" role="status"></div>
+      </details>
+    </details>
+    <section class="card" aria-labelledby="world_info">
+      <h3 id="world_info"><span class="dot" style="background:var(--faint)"></span>只读信息</h3>
+      <dl class="world-kv">
+        <dt>种子</dt><dd id="world_seed">—</dd>
+        <dt>世界大小</dt><dd id="world_size">—</dd>
+        <dt>最近保存</dt><dd id="world_saved">—</dd>
+      </dl>
+    </section>
   </section>
 
   <section id="server_panel_players" role="tabpanel" aria-labelledby="server_tab_players" tabindex="0" hidden>
@@ -2251,6 +2350,7 @@ function switchTab(name, serverSection){
   if(name==="console" || name==="settings") loadConsolePollSetting();
   if(name!=="console") syncConsolePolling();
   if(name!=="server") syncServerMonitor();
+  syncServerWorld();
   syncServerChat();
   // v0.21.8：指纹不匹配检测随页签切换跑一次 —— 同一轮只弹一次，不会反复骚扰
   if(name==="overview" || name==="knowledge" || name==="settings") checkFingerprintNotice();
@@ -2266,6 +2366,7 @@ function switchServerTab(selectedTab){
     $(tab.getAttribute("aria-controls")).hidden = !selected;
   }
   syncServerMonitor();
+  syncServerWorld();
   syncServerChat();
 }
 serverTabs.forEach((tab, index) => {
@@ -2472,11 +2573,17 @@ function renderServerCard(card){
     </div>`;
   const rows = card.fields.map(f=>{
     const cls = CARD_BADGE[f.state]||"dim";
+    const isPair = f.key === "tps" && (f.tps_source || f.mspt_source || f.value === "—/—");
+    const label = isPair ? "TPS/MSPT" : f.label;
+    const source = isPair && f.tps_source && f.mspt_source && f.tps_source !== f.mspt_source
+      ? `TPS ${f.tps_source} · MSPT ${f.mspt_source}`
+      : f.source || "";
+    const msptWarning = f.key === "tps" && f.mspt_high === true ? " data-mspt-high" : "";
     // 原文是「认不出」这一态的唯一线索 —— 后端给了就必须显示，不许折叠。
     const raw = f.raw ? `<div class="sc-raw"><b>服务器原文</b>${escServer(f.raw)}</div>` : "";
     const note = f.note ? `<div class="sc-note">${escServer(f.note)}</div>` : "";
-    return `<div class="sc-row" data-key="${escServer(f.key)}" data-state="${escServer(f.state)}">
-      <div class="sc-k"><b>${escServer(f.label)}</b><span class="sc-src" title="采样来源：${escServer(f.source||"")}">${escServer(f.source||"")}</span></div>
+    return `<div class="sc-row" data-key="${escServer(f.key)}" data-state="${escServer(f.state)}"${msptWarning}>
+      <div class="sc-k"><b>${escServer(label)}</b><span class="sc-src" title="采样来源：${escServer(source)}">${escServer(source)}</span></div>
       <div class="sc-v"><span class="sc-val">${escServer(f.value||"—")}</span><span class="badge ${cls}">${escServer(f.state_label||f.state)}</span></div>
       ${note}${raw}
     </div>`;
@@ -3041,15 +3148,17 @@ function renderOnlinePlayers(status, guardedOnline, admin){
     online: legacy.online,
   };
   const names = Array.isArray(online.players) ? online.players : [];
-  const complete = online.state === "ok" && names.length > 0 &&
+  const validNames = online.state === "ok" && names.length > 0 &&
     online.online === names.length && names.every(name => typeof name === "string" && PLAYER_NAME.test(name)) &&
     new Set(names.map(name => name.toLowerCase())).size === names.length;
+  const actionable = admin && online.boundary_confirmed === true;
   const host = $("sv_players"), tag = $("sv_online_tag");
-  if(online.state === "ok" && (admin ? complete : names.length > 0)){
-    tag.innerHTML = playerBadge("ok", `${Number(online.online) || names.length} 人在线`);
+  const sampleBadge = online.boundary_confirmed === false ? " " + playerBadge("unrecognized", "边界未确认") : "";
+  if(online.state === "ok" && (admin ? validNames : names.length > 0)){
+    tag.innerHTML = playerBadge("ok", `${Number(online.online) || names.length} 人在线`) + sampleBadge;
     host.innerHTML = names.map(name => {
       const label = `<span class="ply">${AVATAR_SLOT}${escServer(name)}</span>`;
-      if(!admin) return label;
+      if(!actionable) return label;
       const details = online.ip_details?.[name];
       const ipCell = renderPlayerIp(name, details?.ip ?? online.ips?.[name] ?? "", details);
       const actions = whitelistMembers === null ? ONLINE_ACTIONS : [
@@ -3058,6 +3167,9 @@ function renderOnlinePlayers(status, guardedOnline, admin){
       return `<div class="player-row">${label}${ipCell}
         ${playerButtons(name, actions, true)}</div>`;
     }).join("");
+    if(admin && !actionable){
+      host.insertAdjacentHTML("beforeend", '<div class="muted">名单边界尚未确认，暂不可执行行内管理操作</div>');
+    }
     const now = Date.now();
     for(const [key, entry] of playerAvatarCache){
       if(entry.expiresAt <= now || (entry.state === "pending" && entry.signal.aborted)) playerAvatarCache.delete(key);
@@ -3070,7 +3182,7 @@ function renderOnlinePlayers(status, guardedOnline, admin){
   }
   const state = ["empty", "unsupported", "unrecognized", "unreachable"].includes(online.state)
     ? online.state : "unrecognized";
-  tag.innerHTML = playerBadge(state, state === "empty" ? "空服 · 0 人" : online.state_label);
+  tag.innerHTML = playerBadge(state, state === "empty" ? "空服 · 0 人" : online.state_label) + sampleBadge;
   const note = state === "empty" ? "当前没有玩家在线"
     : `玩家名单拿不到：${online.note || (state === "unreachable" ? "服务器未连接" : "未获取完整名单")}`;
   host.innerHTML = `<div class="player-state"><span class="muted">${escServer(note)}</span>
@@ -3218,6 +3330,7 @@ function renderPlayerAudit(audit, admin, bans){
   }
   const items = Array.isArray(audit.items) ? audit.items : [];
   host.innerHTML = items.length ? items.map(item => {
+    const worldAction = WORLD_ACTION_LABELS[item.action];
     const state = item.confirmed ? "ok" : item.state === "ok" ? "unrecognized" : item.state;
     let ipMatches = "";
     if(item.action === "ban_ip"){
@@ -3232,9 +3345,9 @@ function renderPlayerAudit(audit, admin, bans){
       ipMatches = `<span class="muted player-audit-matches">封禁前在线 · 最近进服 IP 匹配 · ${escServer(text)}</span>`;
     }
     return `<div class="player-row"><span class="muted">${escServer(playerDateLabel(item.ts))}</span>
-      <span>${escServer(item.actor)} · ${escServer(PLAYER_ACTIONS[item.action] || item.action)}</span>
+      <span>${escServer(item.actor)} · ${escServer(worldAction || PLAYER_ACTIONS[item.action] || item.action)}</span>
       <code class="player-audit-command">${escServer(item.command)}</code>
-      ${playerBadge(state, item.confirmed ? "已确认" : "未确认")}${ipMatches}</div>`;
+      ${playerBadge(state, item.confirmed ? "已确认" : worldAction && item.state === "ok" ? "未回读" : "未确认")}${ipMatches}</div>`;
   }).join("") : `<span class="muted">暂无操作记录</span>`;
 }
 
@@ -3256,6 +3369,7 @@ async function previewPlayerCommand(selection){
   const confirm = $("player_confirm"), command = $("player_command");
   confirm.disabled = true;
   selection.command = "";
+  selection.token = "";
   command.textContent = "正在生成…";
   $("player_preview_error").textContent = "";
   const reason = $("player_reason").value, previewRevision = selection.previewRevision;
@@ -3263,27 +3377,28 @@ async function previewPlayerCommand(selection){
     action: selection.action, player: selection.player, reason, preview: true,
   }).catch(() => ({ok:false,error:"命令预览请求失败"}));
   if(playerSelection !== selection || !$("player_dialog").open || selection.previewRevision !== previewRevision) return;
-  if(preview?.ok !== true || !preview.command || redactServerText(preview.command) !== preview.command){
+  if(preview?.ok !== true || !preview.command || !preview.preview_token || redactServerText(preview.command) !== preview.command){
     command.textContent = "—";
     $("player_preview_error").textContent = redactServerText(preview?.error || preview?.note || "命令预览不可用");
     return;
   }
   selection.reason = reason;
   selection.command = preview.command;
+  selection.token = preview.preview_token;
   command.textContent = preview.command;
   confirm.disabled = false;
 }
 
-async function postPlayerAction(body){
+async function postAdminAction(endpoint, body){
   // 桥接写入超时后不能降级再发一次，因为第一次可能已经执行。
-  if(mode === "bridge") return bridgeRequest("POST", "player/action", body, 30000);
+  if(mode === "bridge") return bridgeRequest("POST", endpoint, body, 30000);
   const signal = pageRequests.signal;
   let timer;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error("等待玩家操作回执超时")), 30000);
   });
   try{
-    return await Promise.race([directApi("player/action", "POST", body, signal), timeout]);
+    return await Promise.race([directApi(endpoint, "POST", body, signal), timeout]);
   }finally{
     clearTimeout(timer);
   }
@@ -3292,7 +3407,7 @@ async function postPlayerAction(body){
 async function confirmPlayerAction(){
   const selection = playerSelection;
   const signal = pageRequests.signal;
-  if(!selection?.command || playerActionBusy || signal.aborted) return;
+  if(!selection?.command || !selection.token || playerActionBusy || signal.aborted) return;
   playerActionBusy = true;
   const confirm = $("player_confirm");
   confirm.disabled = true;
@@ -3300,8 +3415,9 @@ async function confirmPlayerAction(){
   $("player_cancel").disabled = true;
   selection.result.textContent = "正在执行并回读…";
   try{
-    const result = await postPlayerAction({
+    const result = await postAdminAction("player/action", {
       action: selection.action, player: selection.player, reason: selection.reason, expected_command: selection.command,
+      preview_token: selection.token,
     });
     if(!signal.aborted){
       renderPlayerActionResult(selection.result, result);
@@ -3431,6 +3547,7 @@ function bindPlayerAdmin(){
     if(!selection) return;
     confirm.disabled = true;
     selection.command = "";
+    selection.token = "";
     const current = ++selection.previewRevision;
     // 理由里允许出现地址（封 IP 时很常见：「封掉 192.0.2.9 的挂」）——
     // 前端不再拦截；控制字符由后端统一校验。
@@ -3471,6 +3588,7 @@ function applyMonitorInterval(value){
     monitorPollSeconds = interval;
     $("sv_poll_jump").textContent = `每 ${interval} 秒刷新`;
     syncServerMonitor();
+    syncServerWorld();
   }
   return String(interval);
 }
@@ -3504,6 +3622,364 @@ async function refreshServerMonitor(){
       syncServerMonitor();
     }
   }
+}
+
+// ============ 服务器页 · 世界 ============
+const WORLD_OPTIONS = {
+  time:{day:"白天", noon:"正午", night:"夜晚", midnight:"午夜"},
+  weather:{clear:"晴", rain:"雨", thunder:"雷雨"},
+  difficulty:{peaceful:"和平", easy:"简单", normal:"普通", hard:"困难"},
+  default_mode:{survival:"生存", creative:"创造", adventure:"冒险", spectator:"旁观"},
+  freeze:{on:"开", off:"关"},
+};
+const WORLD_ACTION_LABELS = {
+  world_time:"设置时间", world_weather:"设置天气", world_difficulty:"设置难度",
+  world_default_mode:"设置默认游戏模式", world_freeze:"冻结时间", world_gamerule:"设置游戏规则",
+};
+const WORLD_CONFIRM = new Set(["difficulty", "default_mode", "freeze", "gamerule"]);
+let worldData;
+const worldRules = {
+  common:{id:"world_rules"},
+  advanced:{id:"world_rules_advanced"},
+};
+let worldActive = false;
+let worldEpoch = 0;
+let worldTimer;
+let worldPending;
+let worldSelection;
+let worldWriting;
+let worldRefreshQueued = false;
+let worldDetailsQueued = false;
+
+function worldMarkup(id, html){
+  const host = $(id);
+  if(host.dataset.markup === html) return;
+  host.dataset.markup = html;
+  host.innerHTML = html;
+}
+
+function worldFailure(field){
+  if(!field || field.state === "ok") return "";
+  return playerBadge(field.state, field.state_label) +
+    (field.note ? ` <span class="muted">${escServer(field.note)}</span>` : "") +
+    playerRaw("服务器原文", field.raw);
+}
+
+function worldBytes(value){
+  if(value < 1024) return `${value} B`;
+  const units = ["KiB", "MiB", "GiB", "TiB"];
+  let amount = value / 1024, index = 0;
+  while(amount >= 1024 && index < units.length - 1){ amount /= 1024; index++; }
+  return `${amount.toLocaleString(undefined, {maximumFractionDigits:1})} ${units[index]}`;
+}
+
+function updateWorldButtons(){
+  for(const control of $("server_panel_world").querySelectorAll("button, #world_rules input")){
+    const group = control.closest("[data-world-rule-group]")?.dataset.worldRuleGroup;
+    control.disabled = Boolean(worldWriting || worldSelection || control.dataset.unavailable ||
+      (control.id === "world_refresh" && worldPending === worldEpoch) ||
+      worldRules[group]?.pending === worldEpoch);
+  }
+}
+
+function renderWorld(data){
+  const admin = data?.authorized === true;
+  const {daytime, daylight, recent, info, disabled} = data || {};
+  $("world_daytime").textContent = daytime?.clock || "—";
+  $("world_daytime").classList.toggle("world-value", Boolean(daytime?.clock));
+  $("world_weather").textContent = recent?.weather
+    ? `最近一次设置 · ${WORLD_OPTIONS.weather[recent.weather]}` : "未知（无查询命令）";
+  worldMarkup("world_daytime_note", worldFailure(daytime) ||
+    (data?.ok === false ? '<span class="muted">无法读取世界状态</span>' :
+      daytime?.boundary_confirmed === false ? '<span class="muted">游戏时间响应边界未确认</span>' : ""));
+  worldMarkup("world_daylight_note", worldFailure(daylight));
+
+  $("world_actions_column").hidden = $("world_actions_cell").hidden = !admin;
+  for(const cell of $("server_panel_world").querySelectorAll(".world-dimension-note")) cell.hidden = !admin;
+  worldMarkup("world_refresh_host", admin ? '<button type="button" id="world_refresh">刷新</button>' : "");
+  for(const [action, options] of Object.entries(WORLD_OPTIONS)){
+    const current = action === "freeze" && daylight?.state === "ok"
+      ? (daylight.value ? "off" : "on") : null;
+    const buttons = admin ? Object.entries(options).map(([value, label]) => {
+      const reason = disabled?.[action]?.[value];
+      const pressed = action === "freeze" && current !== null ? ` aria-pressed="${value === current}"` : "";
+      const unavailable = reason ? ` disabled data-unavailable="1" title="${escServer(reason)}"` : "";
+      return `<button type="button" class="btn sm${value === current ? " primary" : ""}" data-world-action="${action}" data-world-value="${value}"${pressed}${unavailable}>${label}</button>`;
+    }).join("") : "";
+    worldMarkup(`world_${action}_buttons`, buttons);
+  }
+
+  for(const action of ["difficulty", "default_mode"]){
+    const value = WORLD_OPTIONS[action][recent?.[action]];
+    worldMarkup(`world_${action}`, value ? `<span>最近一次设置 · ${value}</span> ${playerBadge("unrecognized", "未回读")}`
+      : '<span class="muted">未知（未回读）</span>');
+  }
+  worldMarkup("world_freeze", daylight?.state === "ok"
+    ? `${daylight.value ? "关" : "开"} ${daylight.boundary_confirmed === false
+      ? playerBadge("unrecognized", "边界未确认") : playerBadge("ok", "已回读")}` : '<span class="muted">未知</span>');
+  for(const key of ["seed", "size", "saved"]){
+    const field = info?.[key];
+    if(field?.state === "ok"){
+      const value = key === "size" ? worldBytes(field.value) : key === "saved"
+        ? new Date(field.value * 1000).toLocaleString("zh-CN", {hour12:false}) : field.value;
+      const sampleNote = field.boundary_confirmed === false ? ' <span class="muted">边界未确认</span>' : "";
+      worldMarkup(`world_${key}`, `<span class="world-value">${escServer(value)}</span>` + sampleNote);
+    }else if(data?.remote){
+      worldMarkup(`world_${key}`, '<span class="badge amb">异地不可用</span>');
+    }else{
+      worldMarkup(`world_${key}`, field ? `<span class="muted">不可用 · ${escServer(field.note || "无有效数据")}</span>${playerRaw("服务器原文", field.raw)}` : "—");
+    }
+  }
+  if(!admin){
+    $("world_result").replaceChildren();
+    $("world_settings_result").replaceChildren();
+  }
+  renderWorldRules("common");
+  renderWorldRules("advanced");
+  updateWorldButtons();
+}
+
+function renderWorldRules(group){
+  const {id, data, pending} = worldRules[group];
+  const open = $("world_rules").open && $(id).open;
+  const canRefresh = open && worldData?.authorized === true && data?.authorized !== false;
+  const canWrite = canRefresh && data?.authorized === true;
+  const rules = Array.isArray(data?.rules) ? data.rules : [];
+  const loading = pending === worldEpoch;
+  const message = loading ? "正在读取当前值…" :
+    data?.ok === false ? "无法读取游戏规则" : data?.ok === true && !rules.length ? "本组暂无规则" : "";
+  const sampleNote = !message && rules.some(row => row.state === "ok" && row.boundary_confirmed === false)
+    ? '<span class="muted">响应边界未确认</span>' : "";
+  worldMarkup(`${id}_status`, (message ? `<span class="muted" role="status">${message}</span>` : sampleNote) +
+    (canRefresh ? `<button type="button" class="btn sm" id="${id}_refresh" data-world-rules-refresh>${group === "advanced" ? "刷新更多规则" : "刷新规则"}</button>` : ""));
+  worldMarkup(`${id}_list`, rules.map(row => {
+    const known = row.state === "ok" && (row.integer ? Number.isInteger(row.value) : typeof row.value === "boolean");
+    const shown = row.integer ? String(row.value) : row.value ? "开" : "关";
+    const key = escServer(row.key), label = escServer(row.label);
+    const value = known ? `<span class="muted">${loading ? "上次读取" : "当前"}</span> <strong>${shown}</strong>` : worldFailure(row);
+    let controls = "";
+    if(known && canWrite && row.integer){
+      const minimum = row.min ?? 0;
+      controls = `<form data-world-rule="${key}">
+        <input type="number" required min="${escServer(minimum)}" max="${escServer(row.max)}" step="1"
+          inputmode="${minimum < 0 ? "text" : "numeric"}" value="${row.value >= minimum ? shown : ""}" aria-label="${label}">
+        <button type="submit" class="btn sm">设置</button>
+      </form>`;
+    }else if(known && canWrite){
+      controls = `<div class="world-buttons" role="group" aria-label="${label}">
+        <button type="button" class="btn sm${row.value ? " primary" : ""}" data-world-action="gamerule" data-world-value="true"
+          data-world-rule="${key}" aria-pressed="${row.value}">开</button>
+        <button type="button" class="btn sm${!row.value ? " primary" : ""}" data-world-action="gamerule" data-world-value="false"
+          data-world-rule="${key}" aria-pressed="${!row.value}">关</button>
+      </div>`;
+    }
+    return `<div class="world-rule${group === "advanced" ? " world-rule-compact" : ""}" data-rule="${key}">
+      <div><div class="world-rule-name">${label}</div><code>${escServer(row.name)}</code></div>
+      <div class="world-rule-content${known ? "" : " unavailable"}"><div class="world-rule-value">${value}</div>${controls}</div>
+    </div>`;
+  }).join(""));
+  if(!canWrite) $(`${id}_result`).replaceChildren();
+}
+
+function callWorldGet(endpoint, params){
+  // 桥接请求可能已抵达后端，等待回包超时后不再重读同一批规则。
+  if(mode === "bridge") return bridgeRequest("GET", endpoint, params, 15000);
+  return callGet(endpoint, params);
+}
+
+async function loadWorldRules(group){
+  const state = worldRules[group];
+  if(!$("world_rules").open || !$(state.id).open || !worldIsVisible() || state.pending === worldEpoch) return;
+  const revision = worldEpoch;
+  state.pending = revision;
+  renderWorldRules(group);
+  updateWorldButtons();
+  let revoked = false;
+  try{
+    const result = await callWorldGet("world/rules", group === "advanced" ? {group} : undefined).catch(() => null);
+    if(revision === worldEpoch && worldIsVisible()){
+      state.data = result?.ok === true ? result : {ok:false};
+      revoked = result?.authorized === false && worldData?.authorized === true;
+      if(revoked) worldData = {...worldData, authorized:false};
+    }
+  }finally{
+    if(state.pending === revision) state.pending = undefined;
+    if(revoked){
+      renderWorld(worldData);
+    }else if(revision === worldEpoch){
+      renderWorldRules(group);
+      updateWorldButtons();
+    }
+  }
+}
+
+function worldIsVisible(){
+  return mode !== "unknown" && !document.hidden && !pageRequests.signal.aborted
+    && $("page_server").classList.contains("active") && !$("server_panel_world").hidden;
+}
+
+function syncServerWorld(){
+  clearTimeout(worldTimer);
+  const active = worldIsVisible();
+  if(active !== worldActive){
+    worldActive = active;
+    ++worldEpoch;
+    if(active){
+      loadWorld(true);
+      loadWorldRules("common");
+      loadWorldRules("advanced");
+    }
+    else if(worldSelection) $("world_dialog").close();
+    return;
+  }
+  if(active && !worldWriting && !worldSelection && worldPending !== worldEpoch){
+    worldTimer = setTimeout(loadWorld, monitorPollSeconds * 1000);
+  }
+}
+
+async function loadWorld(details = false){
+  if(!worldIsVisible()) return;
+  worldDetailsQueued ||= details;
+  const revision = worldEpoch;
+  if(worldPending === revision || worldWriting || worldSelection){
+    worldRefreshQueued = true;
+    return;
+  }
+  worldRefreshQueued = false;
+  const includeDetails = worldDetailsQueued;
+  worldDetailsQueued = false;
+  clearTimeout(worldTimer);
+  worldPending = revision;
+  updateWorldButtons();
+  try{
+    const result = await callWorldGet("world/status", includeDetails ? {details:"1"} : undefined).catch(() => null);
+    if(revision !== worldEpoch || worldWriting || worldSelection) return;
+    if(result?.ok === true){
+      const previousInfo = worldData?.remote === result.remote && worldData?.authorized === result.authorized
+        ? worldData?.info : null;
+      worldData = {...result, info:result.info ?? previousInfo};
+      if(!includeDetails && !result.remote && !worldData.info) loadWorld(true);
+    }else{
+      worldData = {ok:false};
+    }
+    renderWorld(worldData);
+  }finally{
+    if(worldPending === revision) worldPending = undefined;
+    if(revision === worldEpoch){
+      updateWorldButtons();
+      if(worldRefreshQueued && !worldWriting && !worldSelection) loadWorld();
+      else syncServerWorld();
+    }
+  }
+}
+
+function renderWorldResult(host, result){
+  const state = result?.state || "unrecognized";
+  const verified = result?.confirmed === true;
+  const label = state === "ok" ? (verified ? "已确认" : "未回读") : result?.state_label || "未确认";
+  host.innerHTML = playerBadge(state === "ok" && !verified ? "unrecognized" : state, label) +
+    ` <span class="muted">${escServer(result?.note || result?.error || "")}</span>` +
+    playerRaw("服务器原文", result?.raw) + playerRaw("回读原文", result?.readback?.raw);
+}
+
+async function runWorldAction({action, value, command, token, rule, group}){
+  if(worldWriting || worldData?.authorized !== true || !worldIsVisible()) return;
+  const signal = pageRequests.signal;
+  const host = $(group ? `${worldRules[group].id}_result` : WORLD_CONFIRM.has(action) ? "world_settings_result" : "world_result");
+  worldWriting = host;
+  syncServerWorld();
+  updateWorldButtons();
+  host.textContent = "正在执行…";
+  try{
+    const result = await postAdminAction("world/action", {action, value, rule, expected_command:command, preview_token:token});
+    if(signal.aborted) return;
+    if(result?.authorized === false){
+      worldData = {ok:false};
+      renderWorld(worldData);
+      return;
+    }
+    renderWorldResult(host, result);
+  }catch(error){
+    if(!signal.aborted) renderWorldResult(host, {state:"unreachable", note:"请求中断，操作结果未确认"});
+  }finally{
+    worldWriting = undefined;
+    updateWorldButtons();
+    if(group) loadWorldRules(group);
+    loadWorld();
+  }
+}
+
+async function previewWorldAction(action, value, rule, group){
+  const dialog = $("world_dialog"), confirm = $("world_confirm");
+  const warning = $("world_warning");
+  const selection = worldSelection = {action, value, rule, group};
+  syncServerWorld();
+  updateWorldButtons();
+  $("world_command").textContent = "正在生成…";
+  warning.hidden = true;
+  warning.textContent = "";
+  confirm.disabled = true;
+  dialog.showModal();
+  const preview = await consoleRequest("world/action", "POST", {action, value, rule, preview:true}).catch(() => null);
+  if(!dialog.open || worldSelection !== selection) return;
+  if(preview?.ok === true && typeof preview.command === "string" && preview.preview_token){
+    selection.command = preview.command;
+    selection.token = preview.preview_token;
+    $("world_command").textContent = selection.command;
+    warning.textContent = preview.warning || "";
+    warning.hidden = !warning.textContent;
+    confirm.disabled = false;
+  }else{
+    $("world_command").textContent = preview?.note || preview?.error || "无法生成命令";
+  }
+}
+
+function bindWorld(){
+  const panel = $("server_panel_world"), dialog = $("world_dialog"), confirm = $("world_confirm");
+  $("world_cancel").onclick = () => dialog.close();
+  dialog.addEventListener("close", () => {
+    if(dialog.open) return;
+    worldSelection = undefined;
+    updateWorldButtons();
+    if(worldRefreshQueued) loadWorld();
+    else syncServerWorld();
+  });
+  confirm.onclick = () => {
+    const selection = worldSelection;
+    if(!selection?.command || !selection.token) return;
+    worldSelection = undefined;
+    dialog.close();
+    runWorldAction(selection);
+  };
+  panel.addEventListener("click", event => {
+    const button = event.target.closest("button");
+    if(!button || button.disabled) return;
+    if(button.id === "world_refresh"){ loadWorld(true); return; }
+    const group = button.closest("[data-world-rule-group]")?.dataset.worldRuleGroup;
+    if(button.hasAttribute("data-world-rules-refresh")){ loadWorldRules(group); return; }
+    const {worldAction:action, worldValue:value, worldRule:rule} = button.dataset;
+    if(!action || worldData?.authorized !== true) return;
+    if(!WORLD_CONFIRM.has(action)){ runWorldAction({action, value}); return; }
+    previewWorldAction(action, value, rule, group);
+  });
+  $("world_rules").addEventListener("toggle", event => {
+    if(event.target !== event.currentTarget) return;
+    if(event.currentTarget.open) loadWorldRules("common");
+    else $("world_rules_advanced").open = false;
+  });
+  $("world_rules_advanced").addEventListener("toggle", () => loadWorldRules("advanced"));
+  $("world_rules").addEventListener("submit", event => {
+    const form = event.target.closest("form[data-world-rule]");
+    if(!form) return;
+    event.preventDefault();
+    const input = form.querySelector("input");
+    if(worldData?.authorized === true && input && !input.disabled && input.reportValidity()){
+      const group = form.closest("[data-world-rule-group]").dataset.worldRuleGroup;
+      previewWorldAction("gamerule", input.value, form.dataset.worldRule, group);
+    }
+  });
+  document.addEventListener("visibilitychange", syncServerWorld);
+  syncServerWorld();
 }
 
 function loadServerStatus(){
@@ -3715,12 +4191,14 @@ function handlePageHide(){
   syncConsolePolling();
   syncServerChat();
   syncServerMonitor();
+  syncServerWorld();
   ++consolePreviewEpoch;
   clearTimeout(consolePreviewTimer);
   if(consoleBusy) consoleFeedback(PAGE_ACTION_UNCONFIRMED, true);
   if(playerActionBusy && playerSelection){
     renderPlayerActionResult(playerSelection.result, {state:"unrecognized", note:PAGE_ACTION_UNCONFIRMED});
   }
+  if(worldWriting) renderWorldResult(worldWriting, {state:"unrecognized", note:PAGE_ACTION_UNCONFIRMED});
   if(broadcastPending) $("bc_out").textContent = PAGE_ACTION_UNCONFIRMED;
 }
 
@@ -3728,6 +4206,7 @@ function handlePageShow(){
   if(!pageRequests.signal.aborted) return;
   pageRequests = new AbortController();
   syncServerMonitor();
+  syncServerWorld();
   syncServerChat();
   if(!consolePollReady && $("page_console").classList.contains("active")) loadConsolePollSetting();
   else syncConsolePolling();
@@ -6691,6 +7170,7 @@ async function resetColors(){
 function bind(){
   bindPlayerAdmin();
   bindServerChat();
+  bindWorld();
   document.addEventListener("visibilitychange", syncServerMonitor);
   $("sv_poll_jump").onclick = () => {
     switchTab("settings");
@@ -7044,6 +7524,16 @@ else boot();
     </div>
   </div>
 </div>
+
+<dialog class="modal-box" id="world_dialog" aria-labelledby="world_dialog_title">
+  <h2 id="world_dialog_title">确认执行</h2>
+  <code id="world_command"></code>
+  <div id="world_warning" class="player-warning" role="status" hidden></div>
+  <div class="modal-foot">
+    <button class="btn" type="button" id="world_cancel" autofocus>取消</button>
+    <button class="btn primary" type="button" id="world_confirm" disabled>确认执行</button>
+  </div>
+</dialog>
 
 <!-- 玩家管理二次确认 -->
 <dialog class="modal-box" id="player_dialog" aria-labelledby="player_dialog_title">

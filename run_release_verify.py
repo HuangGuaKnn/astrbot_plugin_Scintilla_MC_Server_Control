@@ -34,6 +34,7 @@ UI 用例会拉起浏览器，只杀父进程会留下一堆孤儿进程继续�
 from __future__ import annotations
 
 import argparse
+import ast
 import io
 import json
 import os
@@ -195,7 +196,7 @@ def _is_internal_doc(p: str) -> bool:
     if not p.startswith("docs/"):
         return False
     name = p[len("docs/"):]
-    return (name.startswith("VERIFY_") or name.startswith("CONSULT_")
+    return (name.startswith("_internal/") or name.startswith("VERIFY_") or name.startswith("CONSULT_")
             or name.endswith(".diff") or "实施单" in name)
 
 
@@ -379,6 +380,29 @@ def hygiene_verdict(**dims: object) -> bool:
     return not any(dims.get(k) for k in HYGIENE_DIMENSIONS)
 
 
+def _missing_core_imports(archive, files):
+    """从包内源代码核对相对导入，连未入库而缺席的模块也能发现。"""
+    paths = set(files)
+    missing = set()
+    for name in files:
+        if name != "main.py" and not (name.startswith("core/") and name.endswith(".py")):
+            continue
+        tree = ast.parse(archive.extractfile(name).read(), filename=name)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.ImportFrom) or not node.level:
+                continue
+            package = name.split("/")[:-node.level]
+            imported = package + node.module.split(".") if node.module else package
+            modules = ([imported] if node.module and imported != ["core"]
+                       else [imported + [alias.name] for alias in node.names if alias.name != "*"])
+            for parts in modules:
+                if len(parts) > 1 and parts[0] == "core":
+                    module = "/".join(parts)
+                    if module + ".py" not in paths and module + "/__init__.py" not in paths:
+                        missing.add(module + ".py")
+    return sorted(missing)
+
+
 def check_export_ignore(strict: bool = False) -> list:
     """发布包卫生：**把发布包真的打出来看**（`git archive HEAD` → tar → 列名单）。
 
@@ -428,7 +452,8 @@ def check_export_ignore(strict: bool = False) -> list:
               or (n.startswith("run_") and n.endswith(".py")) or _is_internal_doc(n)]
     # 第八轮（GPT 第七轮复核 B9）：**已跟踪**的取证产物也要挡 —— 未跟踪那条判据看不见它们
     arch_forensics = check_archive_forensics(files)
-    must_keep = ["main.py", "metadata.yaml", "_conf_schema.json",
+    must_keep = ["__init__.py", "main.py", "metadata.yaml", "_conf_schema.json", "requirements.txt",
+                 "core/__init__.py", "core/web_api.py", "pages/mc_control/index.html",
                  "docs/configure.md", "docs/faq.md", "docs/usage.md", "docs/gallery.md",
                  # 运行数据表：生成链要用，**必须**随包 —— v0.24.0 实案是 .gitignore 把它们
                  # 挡在包外、而这张清单里没有它们，于是门禁全绿、用户包缺件（GPT 复核 F16）。
@@ -447,6 +472,13 @@ def check_export_ignore(strict: bool = False) -> list:
         tar_obj = tarfile.open(fileobj=io.BytesIO(r.stdout), encoding="utf-8", errors="replace")
     except Exception:                                             # noqa: BLE001
         pass
+    if tar_obj is not None:
+        try:
+            imports_missing = _missing_core_imports(tar_obj, files)
+        except (SyntaxError, OSError, UnicodeError) as exc:
+            data_bad.append(f"运行源码不可解析：{exc}")
+        else:
+            missing.extend(path for path in imports_missing if path not in missing)
 
     # ---- 真注册表快照：**必须进包，而且是可用的判据**（v0.24.3 · N04）----
     snaps: dict = {}

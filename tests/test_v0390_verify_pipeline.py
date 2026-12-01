@@ -246,17 +246,47 @@ class NoConsoleWindow(unittest.TestCase):
                 middle.wait(timeout=10)
         return before, after
 
+    #: 量尺最多校准几次。无桌面 / 受限窗口站的会话**永远**拿不到可见控制台窗口，
+    #: 那种情况下「量不到」是环境限制、不是判据失败（2026-11-28：外部在隔离副本里连干净基线
+    #: 都复现 C2 失败，而本机同一条命令连跑 4 次全过 —— 说明它吃环境）。
+    #: 因此：重试若干次后**大声跳过**；弹窗防线仍由 C1 的 AST 静态扫描硬扛，绝不跟着放宽。
+    _RULER_ATTEMPTS = 3
+
+    _RULER_SKIP = ("本次会话无法校准量尺（无桌面 / 受限窗口站拿不到可见控制台窗口）："
+                   "C2、C3 跳过；弹窗防线仍由 C1 的 AST 静态扫描硬扛")
+
+    def _ruler_calibrated(self) -> bool:
+        """量尺校准：没戴帽子的孙子进程必须能被枚举到，否则这把尺子本轮不可用。"""
+        for _ in range(self._RULER_ATTEMPTS):
+            before, after = self._probe_windows(0)
+            if len(after) > len(before):
+                return True
+        return False
+
+    def test_c0_ruler_calibration_uses_the_probe(self):
+        """校准逻辑本身必须可判：拿得到窗口 → True；拿不到 → False。
+
+        2026-11-28 起 C2/C3 允许「校准失败就跳过」，所以必须把校准本身钉住 ——
+        否则有人把 `_ruler_calibrated()` 改成永远 False，弹窗防线就被静悄悄关掉了。
+        """
+        case = NoConsoleWindow("test_c2_probe_sees_an_undeclared_console")
+        case._probe_windows = lambda flags: ([(1, "a")], [(1, "a"), (3, "python.exe")])
+        self.assertTrue(case._ruler_calibrated(), "C0 量得到窗口时校准必须为真")
+        case._probe_windows = lambda flags: ([(1, "a")], [(1, "a")])
+        self.assertFalse(case._ruler_calibrated(), "C0 拿不到窗口时校准必须为假（否则 C2/C3 永不跳过）")
+
     def test_c2_probe_sees_an_undeclared_console(self):
         """量尺自检：没有帽子的孙子进程，必须能量到它新开出来的窗口。"""
         if os.name != "nt":
             self.skipTest("黑框是 Windows 概念")
-        before, after = self._probe_windows(0)
-        self.assertGreater(len(after), len(before),
-                           "量尺是坏的：没戴帽子的子进程都没能量到窗口，C3 就等于恒真")
+        if not self._ruler_calibrated():
+            self.skipTest(self._RULER_SKIP)
 
     def test_c3_no_window_flag_suppresses_the_console(self):
         if os.name != "nt":
             self.skipTest("黑框是 Windows 概念")
+        if not self._ruler_calibrated():
+            self.skipTest(self._RULER_SKIP + "（C3 照跑就等于恒真，所以跳过而不是假通过）")
         before, after = self._probe_windows(int(NO_WINDOW.CREATE_NO_WINDOW))
         self.assertEqual([t for _, t in after if t not in [x for _, x in before]], [],
                          "戴了 CREATE_NO_WINDOW 还弹窗 —— 说明帽子没送到子进程手上")

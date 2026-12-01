@@ -74,7 +74,9 @@ async def _respond(i, s, mode, w) -> None:
     """按脚本模式回应。哨兵 = 空命令（插件默认 probe_command），其余为普通命令。"""
     probe = s == ""
     if mode == "reorder" and not probe:
-        # 真·乱序：命令响应延后 50ms，哨兵立刻回 —— 客户端会先看到哨兵
+        # 故障服务端抢先回保留的哨兵 ID。客户端尚未发送哨兵，也必须拒绝。
+        w.write(pkt(i + 1, 0, ""))
+        await w.drain()
         task = asyncio.create_task(_late_reply(w, i, "REPLY:" + s))
         _BG_TASKS.add(task)
         task.add_done_callback(_BG_TASKS.discard)
@@ -143,7 +145,10 @@ async def _late_reply(w, i, text, delay=0.05) -> None:
 
 
 def make_server(mode: str):
+    out_of_order_left = 3
+
     async def handler(r, w):
+        nonlocal out_of_order_left
         try:
             while True:
                 i, t, s = await _read(r)
@@ -151,7 +156,13 @@ def make_server(mode: str):
                     w.write(pkt(i, 2, ""))
                     await w.drain()
                     continue
-                await _respond(i, s, mode, w)
+                reply_mode = mode
+                if mode == "reorder":
+                    if out_of_order_left and s:
+                        out_of_order_left -= 1
+                    else:
+                        reply_mode = "plain"
+                await _respond(i, s, reply_mode, w)
         except (asyncio.IncompleteReadError, ConnectionError, OSError):
             pass
         finally:

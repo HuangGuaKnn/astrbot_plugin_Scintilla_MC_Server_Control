@@ -98,9 +98,10 @@ class FakePlugin:
 
 
 async def call(plugin, method, endpoint, *, body=None, username=ADMIN, query="",
-               v1=False, token_type=None, cookie=False):
-    McControlWebApi(plugin).register()
-    route = f"{PAGE_PREFIX}/player/{endpoint}"
+               v1=False, token_type=None, cookie=False, group="player"):
+    route = f"{PAGE_PREFIX}/{group}/{endpoint}"
+    if (method, route) not in plugin.routes:
+        McControlWebApi(plugin).register()
     prefix = "/api/v1/plugins/extensions/" if v1 else "/api/plug/"
     headers = [(b"content-type", b"application/json")]
     if v1 and username:
@@ -645,7 +646,10 @@ class PlayerAdminCheck(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((code, payload["authorized"]), (200, True))
         code, payload = await call(plugin, "GET", "audit", v1=True, token_type="plugin_page_asset")
         self.assertEqual(code, 403, "P6 资源令牌不得操作玩家管理")
-        code, payload = await call(plugin, "POST", "action", body=body)
+        _, preview = await call(plugin, "POST", "action", body={**body, "preview": True})
+        code, payload = await call(plugin, "POST", "action", body={
+            **body, "expected_command": preview["command"], "preview_token": preview["preview_token"],
+        })
         self.assertEqual((code, payload["ok"]), (200, True))
 
     async def test_whitelist_snapshot_preserves_complete_empty_and_failed_reads(self):
@@ -701,8 +705,11 @@ class PlayerAdminCheck(unittest.IsolatedAsyncioTestCase):
             with self.subTest(raw=raw):
                 # 即使回读已经是空服，也不能把命令被拒误报成踢出成功。
                 plugin = FakePlugin({"kick Steve": raw, "list": EMPTY})
-                code, result = await call(plugin, "POST", "action",
-                                          body={"action": "kick", "player": "Steve"})
+                params = {"action": "kick", "player": "Steve"}
+                _, preview = await call(plugin, "POST", "action", body={**params, "preview": True})
+                code, result = await call(plugin, "POST", "action", body={
+                    **params, "expected_command": preview["command"], "preview_token": preview["preview_token"],
+                })
                 self.assertEqual(code, 200)
                 self.assertIs(result["ok"], False, "P10 服务端拒绝不可报成功")
                 self.assertIs(result["confirmed"], False, "P10 服务端拒绝不可报已确认")
@@ -745,8 +752,11 @@ class PlayerAdminCheck(unittest.IsolatedAsyncioTestCase):
         for raw, confirmed in ((BANNED, False), (NO_BANS, True)):
             with self.subTest(confirmed=confirmed):
                 plugin = FakePlugin({"pardon Steve": "Unbanned Steve", "banlist players": raw})
-                code, result = await call(plugin, "POST", "action",
-                                          body={"action": "unban", "player": "Steve"})
+                params = {"action": "unban", "player": "Steve"}
+                _, preview = await call(plugin, "POST", "action", body={**params, "preview": True})
+                code, result = await call(plugin, "POST", "action", body={
+                    **params, "expected_command": preview["command"], "preview_token": preview["preview_token"],
+                })
                 self.assertEqual(code, 200)
                 self.assertIs(result["confirmed"], confirmed, "P12 仍在封禁名单不可报已解封")
                 self.assertIs(result["ok"], confirmed)
@@ -838,7 +848,7 @@ class PlayerAdminCheck(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plugin.events, [])
         self.assertFalse(self.audit.exists())
         status, result = await call(plugin, "POST", "action", body={
-            **params, "expected_command": preview["command"],
+            **params, "expected_command": preview["command"], "preview_token": preview["preview_token"],
         })
         self.assertEqual((status, result["confirmed"]), (200, True))
         self.assertGuarded(plugin, "kick Steve test reason", "list")
@@ -886,7 +896,9 @@ class PlayerAdminCheck(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(plugin.events, [])
         self.assertFalse(self.audit.exists())
 
-        code, result = await call(plugin, "POST", "action", body={**body, "expected_command": command})
+        code, result = await call(plugin, "POST", "action", body={
+            **body, "expected_command": command, "preview_token": preview["preview_token"],
+        })
         self.assertEqual((code, result["confirmed"]), (200, True))
         self.assertGuarded(plugin, "list", command, "banlist ips")
         disk = self.audit.read_text(encoding="utf-8")

@@ -139,11 +139,10 @@ def make_server(mode: str):
                     _spawn(_late(w, i, "LAST", 0.3))
                     continue
                 if mode == "reorder":
-                    # 乱序服务端：哨兵（空命令）立刻回，正式命令故意延后 → 哨兵抢先到达
-                    if s == "":
-                        w.write(pkt(i, 0, ""))
+                    # 在任何正式回包前发送保留的哨兵 ID，验证客户端仍会拒绝乱序。
+                    if s != "":
+                        w.write(pkt(i + 1, 0, ""))
                         await w.drain()
-                    else:
                         _spawn(_late(w, i, "REPLY:" + s, 0.05))
                     continue
                 if mode == "silent":

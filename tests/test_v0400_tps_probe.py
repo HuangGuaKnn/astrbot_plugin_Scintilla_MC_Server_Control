@@ -131,14 +131,15 @@ class TpsChecks(unittest.IsolatedAsyncioTestCase):
             with self.subTest(source=source):
                 plugin = FakePlugin({**VANILLA, source: raw})
                 field = (await sc.sample(plugin))["fields"][2]
-                self.assertEqual(field["value"], f"MSPT {value} ms")
+                self.assertEqual(field["value"], f"—/{value} ms")
                 self.assertNotIn("tps", field)
                 self.assertNotIn("low", field)
                 chat = await McControlPlugin._query_tps_mspt(plugin, plugin.rcon)
-                self.assertIn("🐢 TPS：暂无读数", chat)
-                self.assertTrue(any(f"{value} ms（/{source}）" in line for line in chat))
+                self.assertEqual(chat[0], f"🐢 TPS/MSPT —/{value} ms")
+                self.assertIn("TPS 暂无读数", chat[1])
+                self.assertIn(f"/{source}", chat[1])
                 if source == "tick query":
-                    self.assertIn("游戏循环落后 20 tick", chat)
+                    self.assertIn("游戏循环落后 20 tick", chat[1])
 
     async def test_chain_and_sources(self):
         for replies, source, value in (
@@ -152,21 +153,76 @@ class TpsChecks(unittest.IsolatedAsyncioTestCase):
                 result = await sc.probe_tps(plugin)
                 self.assertEqual(result.source, source, "TPS4 每个数字必须带来源")
                 self.assertEqual(result.mspt if result.tps_1m is None else result.tps_1m, value)
-                tried = list(COMMANDS[:COMMANDS.index(source) + 1])
+                tried = ["tps", "mspt"] if source == "tps" else list(COMMANDS[:COMMANDS.index(source) + 1])
                 self.assertEqual(plugin.rcon.calls, tried, "TPS5 按顺序停止，禁用 spark RCON")
                 self.assertEqual([a.raw for a in result.attempts], [replies[c] for c in tried],
                                  "TPS6 保留每次尝试的完整原文")
-                self.assertEqual([a.state for a in result.attempts], ["unsupported"] * (len(tried) - 1) + ["ok"])
+                states = ["ok", "ok"] if source == "tps" else ["unsupported"] * (len(tried) - 1) + ["ok"]
+                self.assertEqual([a.state for a in result.attempts], states)
 
     async def test_forge_both_entries(self):
         plugin = FakePlugin(FORGE)
         field = (await sc.sample(plugin))["fields"][2]
-        self.assertEqual((field["value"], field["mspt"], field["source"]), ("20.0", 7.032, "/forge tps"))
+        self.assertEqual(field["value"], "20.0/7.0 ms", "V1 两个指标按指定格式并排")
+        self.assertEqual((field["mspt"], field["source"]), (7.032, "/forge tps"))
+        self.assertEqual((field["tps_source"], field["mspt_source"]), ("/forge tps", "/forge tps"))
+        self.assertIn("全服平均 tick 耗时", field["note"])
         self.assertFalse(field["low"])
         self.assertEqual(field["tps"], {"1m": 20.0, "5m": None, "15m": None})
         self.assertEqual([a["state"] for a in field["attempts"]], ["unsupported", "ok"])
         chat = await McControlPlugin._query_tps_mspt(plugin, plugin.rcon)
-        self.assertEqual(chat, ["🐢 TPS：20.0（/forge tps）", "⚡ MSPT：7.032 ms（/forge tps）"])
+        self.assertEqual(chat[0], "🐢 TPS/MSPT 20.0/7.0 ms")
+        self.assertIn("/forge tps", chat[1])
+        self.assertIn("全服平均 tick 耗时", chat[1])
+
+    async def test_mspt_supplement_keeps_separate_sources_and_windows(self):
+        plugin = FakePlugin({
+            **PAPER, "tps": "TPS from last 1m, 5m, 15m: 20.0, 19.9, 19.8",
+            "time set day": "Set the time to 1000",  # 只供反向变异使用的桩回包。
+        })
+        field = (await sc.sample(plugin))["fields"][2]
+        self.assertEqual(plugin.rcon.calls, ["list", "time query daytime", "tps", "mspt"],
+                         "V5 补跳只能额外发一次只读 /mspt")
+        self.assertEqual(field["value"], "20.0/1.8 ms")
+        self.assertEqual((field["source"], field["tps_source"], field["mspt_source"]), ("/tps", "/tps", "/mspt"))
+        self.assertIn("5 分钟 19.9 / 15 分钟 19.8", field["note"])
+        self.assertIn("MSPT（/mspt，1 分钟均值）", field["note"])
+        chat = await McControlPlugin._query_tps_mspt(plugin, plugin.rcon)
+        self.assertEqual(chat[0], "🐢 TPS/MSPT 20.0/1.8 ms")
+        self.assertIn("5 分钟 19.9 / 15 分钟 19.8", chat[1])
+        self.assertIn("/mspt，1 分钟均值", chat[1])
+
+    async def test_failed_supplement_preserves_tps_and_states(self):
+        for reply, state in ((VANILLA["mspt"], "unsupported"), ("", "empty"),
+                             ("<b>乱码</b>", "unrecognized"),
+                             (ConnectionRefusedError("拒绝连接"), "unreachable")):
+            with self.subTest(state=state):
+                plugin = FakePlugin({**VANILLA, "tps": "TPS: 20.0, 19.9, 19.8", "mspt": reply})
+                field = (await sc.sample(plugin))["fields"][2]
+                self.assertEqual(field["value"], "20.0/—", "V2 MSPT 缺失必须显示全角破折号")
+                self.assertEqual(field["state"], "ok")
+                self.assertEqual(plugin.rcon.calls[-2:], ["tps", "mspt"], "V5 补跳失败后到此为止")
+                self.assertEqual(field["attempts"][-1]["state"], state)
+                self.assertIn("/mspt 补跳失败", field["note"], "V5 补跳失败保留明确说明")
+                self.assertNotIn("mspt_source", field)
+
+    async def test_mspt_only_has_its_own_value_and_window(self):
+        field = (await sc.sample(FakePlugin(FABRIC)))["fields"][2]
+        self.assertEqual(field["value"], "—/1.7 ms", "V3 MSPT 有值时 TPS 也必须保持缺失")
+        self.assertEqual(field["mspt_source"], "/tick query")
+        self.assertIn("TPS 暂无读数", field["note"])
+        self.assertIn("约 5 秒样本", field["note"])
+        self.assertNotIn("tps", field)
+
+    async def test_mspt_does_not_change_tps_and_has_independent_health_warning(self):
+        for mspt in (0.0, 7.0, 50.0, 99.0):
+            with self.subTest(mspt=mspt):
+                replies = {**VANILLA, "forge tps": f"Overall: Mean tick time: {mspt} ms. Mean TPS: 20.000"}
+                field = (await sc.sample(FakePlugin(replies)))["fields"][2]
+                self.assertEqual(field["value"], f"20.0/{mspt:.1f} ms", "V4 MSPT 变化不能修改实测 TPS")
+                self.assertIs(field["mspt_high"], mspt > 50)
+                self.assertEqual("MSPT 超过 50 ms" in field["note"], mspt > 50, "V6 高 MSPT 独立提示")
+                self.assertNotRegex(field["note"], "换算|反推|推出")
 
     async def test_different_failures(self):
         self.assertTrue(all(not case["spark tps"] for case in (PAPER, FABRIC, FORGE)))
@@ -175,6 +231,8 @@ class TpsChecks(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.state, "unsupported")
         self.assertTrue(all(f"/{cmd}" in result.note for cmd in COMMANDS))
         field = (await sc.sample(plugin))["fields"][2]
+        self.assertEqual(field["value"], "—/—")
+        self.assertEqual(sc.unreachable_payload(plugin, "断开")["fields"][2]["value"], "—/—")
         self.assertEqual(field["note"], "该世代不支持 TPS 查询。已试：/tps、/forge tps、/mspt、/tick query",
                          "TPS8 不支持时只说明能力和已试命令")
         # Paper 的换行 Brigadier 回包与旧版 Unknown command 都能认出。

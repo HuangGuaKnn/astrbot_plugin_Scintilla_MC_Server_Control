@@ -75,9 +75,8 @@ async def fake_server(r, w) -> None:
                 w.write(pkt(i, 0, ""))
             elif s == "silent":  # 服务端完全无响应（连结束哨兵也不回，模拟卡死）
                 await asyncio.sleep(5)
-            elif s == "swallow":  # 只不回答这条命令本身、哨兵照回（= 哨兵抢在命令响应之前）
-                # v0.22.4：这属于**响应顺序不成立**，必须报结果未知，不得当合法空响应
-                pass
+            elif s == "swallow":  # 故障服务端在命令响应前抢先回了保留的哨兵 ID
+                w.write(pkt(i + 1, 0, ""))
             elif s == "stray":  # 发一个「别人的」请求 id，模拟残留包
                 w.write(pkt(i + 777, 0, "LEFTOVER"))
             else:
