@@ -17,6 +17,7 @@ from pathlib import Path
 from astrbot.api.web import request, json_response
 
 from .agent_prompts import AGENT_ORDER, AGENT_SPECS, describe_agents
+from .astrbot_paths import astrbot_data_dir
 from .command_result import classify_command_output, parse_daytime_reply
 from . import player_admin, server_card, web_console, world_admin
 from .knowledge_base import knowledge_length_error, normalize_status
@@ -267,12 +268,7 @@ class McControlWebApi:
 
     def _cfg_path(self) -> Path:
         """插件配置文件路径（随 AstrBot 数据目录走，不写死本机路径）。"""
-        try:
-            from astrbot.core.utils.astrbot_path import get_astrbot_data_path
-            return Path(get_astrbot_data_path()) / "config" / "astrbot_plugin_Scintilla_MC_Server_Control_config.json"
-        except Exception:
-            data_dir = Path(StarTools.get_data_dir("astrbot_plugin_Scintilla_MC_Server_Control"))
-            return data_dir.parent.parent / "config" / "astrbot_plugin_Scintilla_MC_Server_Control_config.json"
+        return astrbot_data_dir() / "config" / "astrbot_plugin_Scintilla_MC_Server_Control_config.json"
 
     def _cfg(self, key: str, default=None):
         return self.plugin._cfg(key, default)
@@ -453,6 +449,9 @@ class McControlWebApi:
         # 多 Agent 提示词正文由「提示词」页单独读取（v0.15.0），
         # 这里剔除，避免设置页一次性搬运近 2 万字提示词。
         flat = {k: v for k, v in flat.items() if not str(k).startswith("agent_prompt_")}
+        # 旧 SDK 以空字符串作会话映射的 schema 默认值，设置 API 仍返回对象。
+        if flat.get("notify_target_events") == "":
+            flat["notify_target_events"] = {}
         # 沿用 AI 闸门的解析规则，回填时使用本次从内存或磁盘读取的配置。
         flat["enable_all_tools"] = self.plugin._tools_master_enabled(flat)
         flat["enable_all_knowledge"] = self.plugin._knowledge_master_enabled(flat)
@@ -1993,8 +1992,7 @@ class McControlWebApi:
     def _legacy_ui_pref_path(self):
         """v0.23.5~v0.23.6 的旧落点（``data/config/``），仅供一次性迁移读取。"""
         try:
-            from astrbot.core.utils.astrbot_path import get_astrbot_data_path
-            return Path(get_astrbot_data_path()) / "config" / self.UI_PREF_NAME
+            return astrbot_data_dir() / "config" / self.UI_PREF_NAME
         except Exception:                                     # noqa: BLE001
             return None
 

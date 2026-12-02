@@ -41,6 +41,7 @@ try:
 except Exception:  # 老版本没有该模块 —— 退回 dict（那种核心自带 dict 兼容分支）
     TextPart = None  # type: ignore[assignment]
 
+from .core.astrbot_paths import astrbot_data_dir
 from .core.bg_tasks import BackgroundTasks
 from .core.command_result import (
     STATUS_LABEL,
@@ -920,12 +921,7 @@ class McControlPlugin(Star):
 
     def _cfg_path(self) -> Path:
         """插件配置文件路径（data/config/astrbot_plugin_Scintilla_MC_Server_Control_config.json）。"""
-        try:
-            from astrbot.core.utils.astrbot_path import get_astrbot_data_path
-            return Path(get_astrbot_data_path()) / "config" / PLUGIN_CONF_FNAME
-        except Exception:
-            data_dir = Path(StarTools.get_data_dir("astrbot_plugin_Scintilla_MC_Server_Control"))
-            return data_dir.parent.parent / "config" / PLUGIN_CONF_FNAME
+        return astrbot_data_dir() / "config" / PLUGIN_CONF_FNAME
 
     def _migrate_config_layout(self) -> int:
         """旧版平铺配置 → 分组结构（v0.14.0）。返回迁移的键数。

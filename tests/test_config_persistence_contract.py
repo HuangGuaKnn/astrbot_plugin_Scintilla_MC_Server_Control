@@ -14,9 +14,12 @@
   症状（用户报的那条）：给群聊静音、私聊只留「指令调用」，一重载插件全部恢复默认全开。
   更隐蔽的是它在**内存里是好用的**（保存后即时生效），只有重载/重启才现形。
 
+  AstrBot 4.26.0 的原生加载器拒绝 `dict` 类型。隐藏字段用空字符串作 schema
+  默认值，两版加载器都保留已写入的会话映射。
+
 覆盖：
   1) 契约：schema 里任何 `type: "object"` 都必须带非空 `items`（空结构 = 会清用户数据的坑）；
-     自由映射用途的 `notify_target_events` 必须是 `"dict"`；
+     按两版 SDK 支持的方式声明隐藏会话映射的空默认值；
   2) 文档对账（v0.23.5 补）：`docs/configure.md` 与 `README.md` 里写的分组数 / 项数 /
      逐条列出的配置键，必须与 schema 完全一致 —— 数字是给用户的承诺，不能每次加配置就漂；
   3) 真往返：真 `AstrBotConfig` + 真 schema，逐键写入探针值 → 重新加载 → 逐键比对；
@@ -158,13 +161,14 @@ def check_docs_match_schema(schema: dict) -> None:
 def main() -> int:
     schema = load_schema()
 
-    print("[1] 契约：object 必须带非空 items；自由映射必须用 dict")
+    print("[1] 核对固定结构和隐藏会话映射的原生加载声明")
     bad_obj = [(".".join(p)) for p, v in walk_schema(schema)
                if v.get("type") == "object" and not (v.get("items") or {})]
     check("★没有「type=object + 空 items」的键（空结构会把用户数据当过期项清掉）",
           not bad_obj, "、".join(bad_obj))
     nte = schema["notify"]["items"]["notify_target_events"]
-    check("★notify_target_events 用 type=dict（自由映射）", nte.get("type") == "dict",
+    check("★notify_target_events 使用兼容旧 SDK 的隐藏空占位",
+          nte.get("type") == "string" and nte.get("invisible") is True and nte.get("default") == "",
           f"实际 {nte.get('type')!r}")
 
     print()
@@ -186,7 +190,7 @@ def main() -> int:
     payload = json.loads(json.dumps(dict(seed), ensure_ascii=False))
     expected: dict[tuple, object] = {}
     for path, node in leaves:
-        probe = probe_for(node)
+        probe = {"PROBE_KEY": ["command"]} if path == ("notify", "notify_target_events") else probe_for(node)
         if probe is None:
             continue
         cur = payload
