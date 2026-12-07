@@ -429,15 +429,17 @@ def webui_version_settings() -> None:
     check("服务器页也渲染版本能力",
           re.search(r'renderVersionCaps\(\s*r\.version_caps[^)]*"sv_ver_caps"', HTML) is not None)
 
-    # 后端：version_caps 必须在 _get_rcon 之前算 —— 否则 RCON 一掉线就什么都看不到
-    seg = WEB_SRC[WEB_SRC.find("async def get_server_status"):]
-    seg = seg[:seg.find("async def ", 10)] if "async def " in seg[10:] else seg
+    # 轮询和推送由同一入口采样。即使 RCON 掉线，仍要先计算且返回版本能力。
+    poll = WEB_SRC.partition("async def get_server_status(")[2].partition("\n    async def ")[0]
+    stream = WEB_SRC.partition("async def _sample_stream_status(")[2].partition("\n    async def ")[0]
+    seg = WEB_SRC.partition("async def _sample_server_status(")[2].partition("\n    async def ")[0]
+    check("★轮询和推送都经共享状态采样", all("await self._sample_server_status(" in entry for entry in (poll, stream)))
     i_caps = seg.find("_version_capabilities")
     i_rcon = seg.find("_get_rcon")
     check("★get_server_status：version_caps 在 _get_rcon 之前算（掉线也能显示）",
           0 <= i_caps < i_rcon, f"caps@{i_caps} rcon@{i_rcon}")
     check("★RCON 连不上时也把版本能力返回出去（error 分支带 **info）",
-          '{"ok": False, "error": str(e), **info}' in seg, seg[:300])
+          re.search(r'"ok": False,\s*"error": str\(e\),\s*\*\*info', seg[i_rcon:]) is not None, seg[:300])
 
 
 def main() -> int:

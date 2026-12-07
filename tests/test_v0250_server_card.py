@@ -389,11 +389,11 @@ def part_six() -> None:
     check("接口注册了独立的 /server/card", '/server/card' in api_src)
     check("★/server/status 也带 card（一次采样喂两个消费者）", '"card": card' in api_src
           or 'info["card"] = card' in api_src)
-    # 只在 get_server_status 这一段里查：`test_rcon` 那条接口本来就该自己发 list
-    seg = api_src[api_src.find("async def get_server_status"):]
-    seg = seg[:seg.find("async def ", 10)] if "async def " in seg[10:] else seg
+    # 检查轮询入口和共享状态采样。`test_rcon` 那条接口本来就该自己发 list。
+    poll = api_src.partition("async def get_server_status(")[2].partition("\n    async def ")[0]
+    seg = api_src.partition("async def _sample_server_status(")[2].partition("\n    async def ")[0]
     check("★get_server_status 不再自己发 list 探针（避免两次采样看到不同时刻）",
-          'rcon.command("list")' not in seg and "sample_with(" in seg, seg[:200])
+          'rcon.command("list")' not in (poll + seg) and "sample_with(" in seg, seg[:200])
     check("★界面渲染卡片", "renderServerCard" in html)
     # 判据：前端必须读后端给的 state_label，且**不许**自己写一份状态中文措辞
     # （两份措辞一旦分叉，同一个状态在接口和页面上就叫两个名字，验收无从谈起）

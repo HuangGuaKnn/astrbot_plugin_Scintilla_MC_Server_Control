@@ -802,6 +802,9 @@ class McControlPlugin(Star):
         # 就说明已经有一次重载/卸载在发生，那个还睡在 0.6 秒里的任务再去重载一次纯属多余
         # （它带收口豁免，取消不了，只能靠凭证让它在动手前自行放弃）。
         self._hot_reload_token = None
+        monitor = getattr(self, "_monitor_stream", None)
+        if monitor is not None:
+            await monitor.close()
         # v0.23.x：后台任务先收口 —— 取消 + 等待。
         # 顺序有意放在最前：先把「四处乱跑的后台任务」停掉，再拆 watcher / RCON，
         # 否则收尾期间还会有任务伸手去用已经关掉的连接。

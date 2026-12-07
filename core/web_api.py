@@ -14,6 +14,7 @@ import time
 from functools import wraps
 from pathlib import Path
 
+from astrbot.api import logger
 from astrbot.api.web import request, json_response
 
 from .agent_prompts import AGENT_ORDER, AGENT_SPECS, describe_agents
@@ -22,6 +23,7 @@ from .command_result import classify_command_output, parse_daytime_reply
 from . import player_admin, server_card, web_console, world_admin
 from .knowledge_base import knowledge_length_error, normalize_status
 from .log_watcher import run_blocking
+from .monitor_stream import MonitorStream
 from .strict_bool import parse_bool, strict_bool
 from .rcon import IDLE_PROBE, RconError, STALE_TARGET_NOTE
 from .server_dir_check import format_check, inspect_server_dir
@@ -214,6 +216,7 @@ class McControlWebApi:
         reg(f"{PAGE_PREFIX}/events", self.get_events, ["GET"], "最近服务器事件")
         reg(f"{PAGE_PREFIX}/events/chat", self.get_chat_events, ["GET"], "读取管理员对话事件")
         reg(f"{PAGE_PREFIX}/server/status", self.get_server_status, ["GET"], "服务器实时状态")
+        reg(f"{PAGE_PREFIX}/server/stream", self.get_server_stream, ["GET"], "只读监控状态推送")
         reg(f"{PAGE_PREFIX}/server/card", self.get_server_card, ["GET"], "实时服务器卡（四字段 · 四态）")
         reg(f"{PAGE_PREFIX}/server/broadcast", self.broadcast, ["POST"], "服务器广播")
         reg(f"{PAGE_PREFIX}/world/status", self.world_status, ["GET"], "读取世界状态")
@@ -1738,6 +1741,45 @@ class McControlWebApi:
         return json_response(await server_card.sample(self.plugin))
 
     async def get_server_status(self):
+        stream = getattr(self.plugin, "_monitor_stream", None)
+        latest = stream.latest() if stream is not None else None
+        return json_response(latest if latest is not None else await self._sample_server_status())
+
+    async def get_server_stream(self):
+        """只用 Dashboard 会话 cookie 鉴权，生成只读事件流。"""
+        import jwt
+
+        try:
+            dashboard = self.plugin.context.get_config()["dashboard"]
+            token = request.cookies.get("astrbot_dashboard_jwt", "")
+            claims = jwt.decode(token, dashboard["jwt_secret"], algorithms=["HS256"],
+                                options={"require": ["exp", "username"]})
+            username = claims["username"]
+            if (claims.get("token_type") is not None or not isinstance(username, str)
+                    or not username or username != dashboard.get("username") or username != request.username):
+                raise jwt.InvalidTokenError
+            expires_at = float(claims["exp"])
+        except (jwt.InvalidTokenError, AttributeError, KeyError, RuntimeError, TypeError, ValueError, OverflowError):
+            return json_response({"ok": False, "error": "请登录 AstrBot 管理面板"}, status_code=401)
+
+        stream = getattr(self.plugin, "_monitor_stream", None)
+        if stream is None:
+            stream = self.plugin._monitor_stream = MonitorStream(self._sample_stream_status, self._target_generation)
+        headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"}
+        events = stream.events(expires_at)
+        try:
+            from astrbot.api.web import stream_response
+        except ImportError:
+            # 4.26+ 的 ASGI 兼容层会缓冲 Quart Response.get_data()，无限事件流须直接交给 ASGI。
+            from starlette.responses import StreamingResponse
+
+            return StreamingResponse(events, media_type="text/event-stream", headers=headers)
+        return stream_response(events, content_type="text/event-stream", headers=headers)
+
+    async def _sample_stream_status(self):
+        return await self._sample_server_status(probe_version=False)
+
+    async def _sample_server_status(self, *, probe_version=True):
         """服务器实时状态：在线玩家、游戏时间、版本 + 实时服务器卡。
 
         v0.25.0 结构变更：原先这里自己发 ``list`` / ``time query daytime`` 两条探针、
@@ -1773,12 +1815,12 @@ class McControlWebApi:
             # v0.25.0：连不上也要给卡 —— 「连不上」是这张卡的**第一种状态**，
             # 不是「没有卡」。旧写法只回一句 error，四个字段各自为什么拿不到
             # （以及版本字段其实与 RCON 无关）全都看不见。
-            return json_response({
+            return {
                 "ok": False,
                 "error": str(e),
                 **info,
                 "card": server_card.unreachable_payload(plugin, f"RCON 连接失败：{e}"),
-            })
+            }
 
         try:
             card = await server_card.sample_with(rcon, plugin)
@@ -1813,7 +1855,7 @@ class McControlWebApi:
             if "version" not in info:
                 try:
                     ver = plugin.detect_server_version()
-                    if not ver:
+                    if not ver and probe_version:
                         # 兜底：Paper/Spigot 等才支持 version 命令；报错文本与占位符一并过滤
                         # （v0.23.8：旧写法只排 `Unknown` / `incomplete`，Paper 的异步占位符
                         #  `Checking version, please wait...` 会被当成版本原文贴到设置页）
@@ -1826,9 +1868,9 @@ class McControlWebApi:
                     info["version"] = ver or "未检测到（请检查 server_dir 配置）"
                 except Exception as e:
                     info["version"] = f"检测失败：{e}"
-            return json_response({"ok": True, **info})
+            return {"ok": True, **info}
         except Exception as e:
-            return json_response({"ok": False, "error": str(e), **info})
+            return {"ok": False, "error": str(e), **info}
 
     async def broadcast(self):
         """向服务器广播消息（chat/title），或模拟任务输出（task）。"""
@@ -1973,7 +2015,7 @@ class McControlWebApi:
     # 故把主题偏好落到插件数据目录，由后端做权威存储；前端仍会尽力用本地存储做
     # 首帧加速，本地拿不到就以本接口为准。
     UI_PREF_NAME = "mc_control_ui.json"
-    UI_THEMES = ("light", "dark")
+    UI_THEMES = ("light", "dark", "follow")
 
     def _ui_pref_path(self) -> Path:
         """界面偏好文件路径（优先 AstrBot 插件数据目录，取不到则退回插件 data/）。
@@ -2023,27 +2065,35 @@ class McControlWebApi:
             return data
         return {}
 
+    @classmethod
+    def _ui_theme_value(cls, raw) -> str | None:
+        theme = str(raw).strip().lower() if raw is not None else ""
+        if not theme:
+            return None
+        if theme not in cls.UI_THEMES:
+            logger.warning("界面主题值无效，已回落到浅色")
+            return "light"
+        return theme
+
     async def get_ui_theme(self):
         """读取界面主题偏好。返回的 theme 为 null 表示「没存过，请前端自行跟随系统」。"""
-        theme = self._read_ui_pref().get("theme")
         return json_response({
             "ok": True,
-            "theme": theme if theme in self.UI_THEMES else None,
+            "theme": self._ui_theme_value(self._read_ui_pref().get("theme")),
         })
 
     async def save_ui_theme(self):
-        """保存界面主题偏好（light / dark）。传入 null 或空串 = 清除，回到跟随系统。"""
+        """保存界面主题偏好。传入 null 或空串保留旧客户端的清除口径。"""
         data, body_err = await self._body()
         if body_err:
             return json_response({"ok": False, "error": body_err})
-        raw = data.get("theme", None)
-        theme = str(raw).strip().lower() if raw is not None else ""
-        if theme and theme not in self.UI_THEMES:
-            return json_response({
-                "ok": False,
-                "error": f"未知的主题：{raw!r}，可选：{', '.join(self.UI_THEMES)}",
-            })
+        theme = self._ui_theme_value(data.get("theme"))
         pref = self._read_ui_pref()
+        previous = pref.get("theme")
+        if theme == "follow" and previous in ("light", "dark"):
+            pref["manual_theme"] = previous
+        elif theme != "follow":
+            pref.pop("manual_theme", None)
         if theme:
             pref["theme"] = theme
         else:
@@ -2054,7 +2104,7 @@ class McControlWebApi:
             p.write_text(json.dumps(pref, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception as e:                                # noqa: BLE001
             return json_response({"ok": False, "error": f"写入主题偏好失败：{e}"})
-        return json_response({"ok": True, "theme": theme or None})
+        return json_response({"ok": True, "theme": theme})
 
     async def get_colors(self):
         """读取三项文本颜色 + 渐变色设置（多锚点列表 + 输出格式）。"""

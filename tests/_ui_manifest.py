@@ -64,6 +64,7 @@ HARD = [
     "ui_chat_view_check",
     "ui_theme_check",
     "ui_theme_persist_check",
+    "ui_theme_follow_check",
     "ui_version_override_check",
 ]
 

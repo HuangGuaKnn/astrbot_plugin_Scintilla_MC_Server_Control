@@ -18,8 +18,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
+from html import escape
+from urllib.parse import urljoin, urlsplit
 
 import ui_theme_check as F
 from _paths import UI_LAUNCH_KWARGS
@@ -206,17 +209,23 @@ def check_monitor_polling(page):
     page.add_init_script("""(() => {
         window.monitorRequests = [];
         window.monitorReplies = [];
+        window.monitorReadSequence = 0;
         const original = window.fetch.bind(window);
         window.fetch = (url, options) => {
             const endpoint = String(url).split("/page/")[1]?.split("?")[0];
             if (["server/status", "events", "player/bans", "player/audit"].includes(endpoint)) {
                 window.monitorRequests.push([endpoint, Date.now()]);
             }
+            const sequence = ++window.monitorReadSequence;
+            const monitoring = document.querySelector("#page_server.active") &&
+                !document.getElementById("server_panel_monitor").hidden;
             return original(url, options).then(response => {
                 if (["server/status", "events"].includes(endpoint)) {
                     const json = response.json.bind(response);
                     response.json = () => json().then(value => {
-                        window.monitorReplies.push(endpoint);
+                        window.monitorReplies.push([
+                            endpoint, value?.card?.overall || value?.events?.[0]?.detail, sequence, Boolean(monitoring)
+                        ]);
                         return value;
                     });
                 }
@@ -234,6 +243,17 @@ def check_monitor_polling(page):
     def requests():
         return page.evaluate("window.monitorRequests.map(([name]) => name)")
 
+    poll_jump = page.locator("#sv_poll_jump")
+
+    def return_to_monitor(button):
+        previous_read = page.evaluate("window.monitorReadSequence")
+        button.click()
+        expect(page.locator("#sv_stream_mode")).to_have_text("轮询模式")
+        expect(poll_jump).to_be_visible()
+        page.wait_for_function("""previous => ["events", "server/status"].every(endpoint =>
+            window.monitorReplies.some(([name, , sequence, monitoring]) =>
+                name === endpoint && sequence > previous && monitoring))""", arg=previous_read)
+
     page.evaluate("window.monitorRequests = []")
     page.clock.run_for(9999)
     assert requests() == [], "默认档位应等待完整 10 秒"
@@ -245,12 +265,13 @@ def check_monitor_polling(page):
     assert sorted(requests()) == ["events", "server/status"], "自动刷新只读监控数据"
 
     page.locator("#server_tab_players").click()
+    expect(page.locator("#sv_players_refresh")).to_be_enabled()
     page.evaluate("window.monitorRequests = []")
     page.clock.run_for(30000)
     assert requests() == [], "切出监控应停止轮询"
-    page.locator("#server_tab_monitor").click()
+    return_to_monitor(page.locator("#server_tab_monitor"))
     with page.expect_response("**/page/settings"):
-        page.locator("#sv_poll_jump").press("Enter")
+        poll_jump.press("Enter")
     page.clock.run_for(40)
     select = page.locator("#cfg_monitor_poll")
     expect(select).to_be_focused()
@@ -263,8 +284,8 @@ def check_monitor_polling(page):
     expect(save).to_be_enabled()
     assert interval == "5"
 
-    server.click()
-    expect(page.locator("#sv_poll_jump")).to_have_text("每 5 秒刷新")
+    return_to_monitor(server)
+    expect(poll_jump).to_have_text("每 5 秒刷新")
     expect(page.locator("#sv_refresh")).to_be_enabled()
     page.evaluate("window.monitorRequests = []")
     hold_status = True
@@ -278,7 +299,7 @@ def check_monitor_polling(page):
     page.locator("#sv_refresh").click()
     assert requests().count("server/status") == 1, "手动刷新应复用进行中的状态请求"
 
-    page.locator("#server_tab_players").click()
+    hold_status = False
     page.evaluate("""() => {
         window.monitorReplies = [];
         window.monitorRenders = 0;
@@ -287,11 +308,17 @@ def check_monitor_polling(page):
                 {childList:true, subtree:true, characterData:true});
         }
     }""")
+    page.locator("#server_tab_players").click()
+    assert requests().count("server/status") == 2, "玩家页应发起当前世代的状态查询"
     assert len(held_status) == len(held_events) == 1
     fulfill(held_status.pop(), payload_for(CARD_UNREACHABLE))
     fulfill(held_events.pop(), {"ok": True, "events": [{**events[0], "detail": "已经离开的旧请求"}]})
     expect(page.locator("#sv_refresh")).to_be_enabled()
-    page.wait_for_function("window.monitorReplies.includes('server/status') && window.monitorReplies.includes('events')")
+    page.wait_for_function("""() => {
+        const replies = window.monitorReplies;
+        return replies.some(([name, mark]) => name === "server/status" && mark === "unreachable") &&
+            replies.some(([name, mark]) => name === "events" && mark === "已经离开的旧请求");
+    }""")
     assert page.evaluate("window.monitorRenders") == 0, "H1 切页后的在飞响应不得重绘隐藏监控"
 
     hold_status = hold_events = False
@@ -318,6 +345,225 @@ def check_monitor_polling(page):
     assert sorted(requests()) == ["events", "server/status"], "回到前台后应恢复监控刷新"
     assert not errors, errors
     print("[PASS] 监控按保存间隔刷新状态与事件，切页与后台暂停，慢请求不堆叠")
+
+
+def check_monitor_stream(page):
+    held_status = []
+    hold_status = False
+    status_payload = payload_for(CARD_EMPTY)
+    errors = []
+
+    def route(request):
+        if split_url(request) == "server/status":
+            if hold_status:
+                held_status.append(request)
+                return
+            return fulfill(request, status_payload)
+        if split_url(request) == "player/bans":
+            return fulfill(request, {"ok": False, "authorized": False})
+        return F.route(request)
+
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.route(F.API_GLOB, route)
+    start = datetime(2026, 12, 6, tzinfo=timezone.utc)
+    page.clock.install(time=start)
+    page.clock.pause_at(start + timedelta(seconds=1))
+    page.add_init_script(r"""(() => {
+        const request = window.fetch.bind(window), encoder = new TextEncoder();
+        window.streamRequests = [];
+        window.streamAborts = [];
+        window.streams = new Map();
+        window.statusReads = window.statusReplies = 0;
+        window.sendStreamFrame = (id, payload) => {
+            const controller = window.streams.get(id);
+            const bytes = encoder.encode("event: status\r\ndata: " + JSON.stringify(payload) + "\r\n\r\n");
+            const cut = Math.floor(bytes.length / 2);
+            controller.enqueue(bytes.slice(0, cut));
+            controller.enqueue(bytes.slice(cut));
+        };
+        window.fetch = (url, options) => {
+            const endpoint = new URL(url, location.href).pathname.split("/page/")[1];
+            if (endpoint === "server/stream") {
+                const id = window.streamRequests.push({url, credentials: options.credentials,
+                                                       authorization: new Headers(options.headers).get("Authorization")}) - 1;
+                options.signal.addEventListener("abort", () => {
+                    window.streamAborts.push(id);
+                    const controller = window.streams.get(id);
+                    if (controller) {
+                        window.streams.delete(id);
+                        controller.close();
+                    }
+                }, {once:true});
+                if (id === 0) return Promise.resolve(new Response("", {status:401}));
+                const stream = new ReadableStream({start(controller) { window.streams.set(id, controller); }});
+                return Promise.resolve(new Response(stream, {headers:{"Content-Type":"text/event-stream"}}));
+            }
+            if (endpoint === "server/status") {
+                ++window.statusReads;
+                return request(url, options).then(response => {
+                    const json = response.json.bind(response);
+                    response.json = () => json().then(payload => { ++window.statusReplies; return payload; });
+                    return response;
+                });
+            }
+            return request(url, options);
+        };
+    })()""")
+    page.goto(F.PAGE_URL)
+    assert page.evaluate("window.streamRequests.length") == 0, "离开监控时不得订阅推送"
+    page.locator('button.tab[data-page="server"]').click()
+    page.wait_for_function("window.streamAborts.length === 1")
+    badge = page.locator("#sv_stream_mode")
+    assert badge.inner_text() == "轮询模式 · 推送未授权", "S4 推送不可用时应降级轮询并提示认证失败"
+
+    def assert_requests_safe():
+        for request in page.evaluate("window.streamRequests"):
+            url = urlsplit(request["url"])
+            assert not url.query and not url.fragment, "S9 推送 URL 必须没有查询参数"
+            assert request["credentials"] == "same-origin" and request["authorization"] is None, \
+                "S9 直连推送只使用同源 cookie"
+
+    assert_requests_safe()
+    expect(page.locator("#sv_status .sc-head")).to_contain_text("空服")
+    page.clock.run_for(10000)
+    page.wait_for_function("window.statusReplies === 2")
+
+    def send_sample(id_, *, stale=False):
+        page.wait_for_function("id => window.streams.has(id)", arg=id_)
+        sampled_at = page.evaluate("Math.floor(Date.now() / 1000)") - (45 if stale else 0)
+        page.evaluate("([id, payload]) => window.sendStreamFrame(id, payload)",
+                      arg=[id_, {**payload_for(CARD_OK), "stale": stale, "sampled_at": sampled_at,
+                                  "list": {"online": 1, "max": 20, "players": ["OldPlayer"]}}])
+        expect(badge).to_have_text("实时推送")
+
+    def disconnect(id_):
+        page.evaluate("""id => {
+            window.streams.get(id).close();
+            window.streams.delete(id);
+        }""", arg=id_)
+
+    page.clock.run_for(5000)
+    send_sample(1)
+    expect(page.locator("#sv_status .sc-head")).to_contain_text("正常")
+    expect(page.locator("#sv_poll_jump")).to_be_hidden()
+    page.locator("#sv_refresh").click()
+    page.clock.run_for(20000)
+    page.evaluate(r"""() => window.streams.get(1).enqueue(new TextEncoder().encode(": ping\n\n"))""")
+    page.clock.run_for(8000)
+    expect(badge).to_have_text("实时推送")
+    assert page.evaluate("window.statusReads") == 2, "推送恢复后不得继续轮询状态"
+
+    disconnect(1)
+    expect(badge).to_have_text("正在重连")
+    page.clock.run_for(1500)
+    send_sample(2)
+    disconnect(2)
+    expect(badge).to_have_text("正在重连")
+    page.clock.run_for(1500)
+    page.wait_for_function("window.streams.has(3)")
+    hold_status = True
+    disconnect(3)
+    expect(badge).to_have_text("轮询模式")
+    page.wait_for_function("window.statusReads === 3")
+
+    page.clock.run_for(15000)
+    send_sample(4, stale=True)
+    expect(page.locator("#sv_stream_stale")).to_have_text("数据已过期 · 上次采样距今 45 秒")
+    expect(page.locator("#sv_status .sc-head")).to_contain_text("正常")
+    fulfill(held_status.pop(), payload_for(CARD_EMPTY))
+    page.wait_for_function("window.statusReplies === 3")
+    expect(page.locator("#sv_status .sc-head")).to_contain_text("正常")
+    assert_requests_safe()
+
+    page.evaluate("""() => {
+        Object.defineProperty(document, "hidden", {configurable:true, value:true});
+        document.dispatchEvent(new Event("visibilitychange"));
+    }""")
+    page.clock.run_for(30000)
+    assert page.evaluate("window.streamAborts.includes(4) && window.streamRequests.length === 5"), \
+        "后台应结束推送，且不重连"
+    page.evaluate("""() => {
+        Object.defineProperty(document, "hidden", {configurable:true, value:false});
+        document.dispatchEvent(new Event("visibilitychange"));
+    }""")
+    send_sample(5)
+    expect(page.locator("#sv_stream_stale")).to_be_hidden()
+    page.evaluate('window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:true}))')
+    page.clock.run_for(30000)
+    assert page.evaluate("window.streamAborts.includes(5) && window.streamRequests.length === 6"), \
+        "pagehide 应结束推送，且不重连"
+
+    page.evaluate('window.dispatchEvent(new PageTransitionEvent("pageshow", {persisted:true}))')
+    send_sample(6)
+    hold_status = False
+    status_payload = {**payload_for(CARD_OK), "list": {"online": 1, "max": 20, "players": ["FreshPlayer"]}}
+    page.locator("#server_tab_players").click()
+    expect(page.locator("#sv_players .ply")).to_have_text("FreshPlayer", timeout=2500)
+    assert not errors, errors
+    print("[PASS] 监控推送按帧更新，401 与连续断连自动回退，恢复时停止状态轮询，URL 无 token")
+
+
+def check_monitor_bridge(page):
+    parent = urljoin(F.PAGE_URL, "/monitor-bridge-fixture")
+    page.route(parent, lambda route: route.fulfill(
+        content_type="text/html",
+        body=f'<iframe sandbox="allow-scripts" name="monitor_bridge" src="{escape(F.PAGE_URL, quote=True)}"></iframe>',
+    ))
+    fixtures = {
+        "page/overview": F.overview(),
+        "page/settings": F.settings(),
+        "page/events": {"ok": True, "events": []},
+    }
+    page.add_init_script("""(fixtures => {
+        if (window === window.top) return;
+        window.bridgeReads = [];
+        window.bridgeStreams = [];
+        window.bridgeUnsubscribed = [];
+        window.AstrBotPluginPage = {
+            getContext: () => ({isDark: true}),
+            ready: async () => {},
+            apiGet: async endpoint => {
+                window.bridgeReads.push(endpoint);
+                return fixtures[endpoint] || {ok: false};
+            },
+            subscribeSSE: async (endpoint, handlers, params) => {
+                const id = window.bridgeStreams.push({endpoint, params, handlers});
+                handlers.onOpen();
+                return id;
+            },
+            unsubscribeSSE: async id => { window.bridgeUnsubscribed.push(id); },
+        };
+    })(""" + json.dumps(fixtures) + ")")
+    start = datetime(2026, 12, 6, tzinfo=timezone.utc)
+    page.clock.install(time=start)
+    page.clock.pause_at(start + timedelta(seconds=1))
+    page.goto(parent)
+    frame = page.frame(name="monitor_bridge")
+    assert frame is not None
+    frame.locator('button.tab[data-page="server"]').click()
+    frame.wait_for_function("window.bridgeStreams.length === 1")
+    assert frame.evaluate("""() => {
+        const [{endpoint, params}] = window.bridgeStreams;
+        return endpoint === "page/server/stream" && params === undefined;
+    }"""), "S9 桥接订阅端点须无附加查询参数"
+
+    # 真父页会消费 : ping 注释，iframe 看不到心跳。
+    page.clock.run_for(31000)
+    badge = frame.locator("#sv_stream_mode")
+    expect(badge).to_have_text("正在连接")
+    frame.evaluate("""payload => window.bridgeStreams[0].handlers.onMessage({eventType:"status", parsed:payload})""",
+                   arg=payload_for(CARD_OK))
+    expect(badge).to_have_text("实时推送")
+    page.clock.run_for(31000)
+    expect(badge).to_have_text("实时推送")
+    assert frame.evaluate('!window.bridgeReads.includes("page/server/status")')
+    frame.evaluate("window.bridgeStreams[0].handlers.onClose()")
+    expect(badge).to_have_text("正在重连")
+    page.clock.run_for(1500)
+    frame.wait_for_function("window.bridgeStreams.length === 2")
+    frame.evaluate('window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:true}))')
+    frame.wait_for_function("window.bridgeUnsubscribed.includes(2)")
+    print("[PASS] sandbox 通过无参数桥接订阅，父页消费心跳时不误降级，关闭后重连和退订")
 
 
 def check_page_lifecycle(page):
@@ -584,10 +830,18 @@ def main() -> None:
         assert not errors, f"页面抛错：{errors}"
         check_monitor_polling(browser.new_page(viewport=VIEWPORT, reduced_motion="reduce"))
         check_page_lifecycle(browser.new_page(viewport=VIEWPORT, reduced_motion="reduce"))
+        check_monitor_stream(browser.new_page(viewport=VIEWPORT, reduced_motion="reduce"))
+        check_monitor_bridge(browser.new_page(viewport=VIEWPORT, reduced_motion="reduce"))
         browser.close()
 
     print("[PASS] 实时服务器卡：四字段齐全、五态分开说、认不出带原文、连不上仍出卡、旧形状可兜底")
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["stream"]:
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch(**UI_LAUNCH_KWARGS)
+            check_monitor_stream(browser.new_page(viewport=VIEWPORT, reduced_motion="reduce"))
+            browser.close()
+    else:
+        main()

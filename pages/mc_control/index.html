@@ -5,11 +5,11 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Minecraft Server 智控台</title>
 <style>
-/* v0.23.4：主题裁定前短暂遮挡，避免「深↔浅」切换被眼睛看到。
-   安全兜底：纯 CSS 动画，500ms 后无论如何都会自动显示（JS 出错也不会黑屏）。 */
-@keyframes mc-theme-reveal { to { opacity: 1 } }
-html.theme-pending body { opacity: 0; animation: mc-theme-reveal .16s ease-out .5s forwards; }
+/* 主题解析完成后再揭幕，避免跟随模式先显示上一套配色。 */
+html.theme-pending { background: #0e1013; }
+html.theme-pending body { visibility: hidden; }
 </style>
+<noscript><style>html.theme-pending body { visibility: visible; }</style></noscript>
 <style>
 :root{
   --bg:#0e1013; --panel:#15181e; --panel2:#1a1e26; --panel3:#20252f;
@@ -80,6 +80,7 @@ button{background:none;border:none;cursor:pointer}
 /* 主题切换（v0.21.13）：跟页签同一套几何字形，克制的描边按钮，不做花的图标 */
 .themebtn{font-size:11px;color:var(--dim);border:1px solid var(--border2);border-radius:8px;padding:4px 11px;white-space:nowrap;display:inline-flex;align-items:center;gap:5px;transition:.15s}
 .themebtn:hover{color:var(--text);border-color:var(--cyan)}
+.themebtn[aria-pressed="true"]{color:var(--cyan);border-color:var(--cyan)}
 .themebtn .ti{font-size:12px;line-height:1}
 .conn{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--faint);white-space:nowrap}
 .conn .p{width:8px;height:8px;border-radius:50%;background:var(--faint);flex-shrink:0}
@@ -881,38 +882,22 @@ details.adv-fold .adv-sum.adv-sum-entering{opacity:0;transform:translateY(4px) s
 @media(max-width:560px){.tgt-add{grid-template-columns:1fr 84px}.tgt-add button{grid-column:1/-1}}
 </style>
 <script>
-/* 主题引导（v0.21.13 / v0.23.4）：必须在首次绘制前跑，否则刷新时会闪。
-   优先级：localStorage / cookie 里用户手动选的 → 【iframe 内保持初值】 → 系统偏好。
-
-   v0.23.4 消除闪烁：本页是深色工作台设计，<html> 的初值就是 dark。
-   在 AstrBot 的 iframe 里本地存储整个不可用（SecurityError），此时**不要**急着
-   回退系统偏好 —— 那会让深色用户先闪一下浅色、再被后端纠正回来（实测 2 次闪）。
-   正确做法是保持初值，把裁定权交给紧随业务脚本的 bridge 尽早同步（见 earlyThemeSync）。
-   独立窗口拿不到 bridge，才用系统偏好兜底。 */
-try{
-  var _th = null;
-  try{ _th = localStorage.getItem("mcctrl_theme"); }catch(e){}
-  if(_th !== "light" && _th !== "dark"){
-    // 注意：不透明源 iframe 里连读 document.cookie 都会抛 SecurityError，必须自包 try
-    try{
-      var _m = document.cookie.match(/(?:^|;\s*)mcctrl_theme=(light|dark)/);
-      _th = _m ? _m[1] : null;
-    }catch(e){ _th = null; }
+// 手动偏好可在首绘前直接使用。跟随以及不透明 iframe 里的偏好留待 Bridge 解析。
+(function(){
+  const root = document.documentElement;
+  const valid = value => ["light", "dark", "follow"].includes(value);
+  let choice;
+  try{ choice = localStorage.getItem("mcctrl_theme"); }catch(e){}
+  if(!valid(choice)){
+    try{ choice = document.cookie.match(/(?:^|;\s*)mcctrl_theme=(light|dark|follow)(?:;|$)/)?.[1]; }catch(e){}
   }
-  var _inFrame = (function(){ try{ return window.self !== window.top; }catch(e){ return true; } })();
-  if(_th === "light" || _th === "dark"){
-    document.documentElement.dataset.theme = _th;
-  }else if(!_inFrame){
-    // 独立窗口没有 bridge 可问，用系统偏好兜底
-    _th = (window.matchMedia && matchMedia("(prefers-color-scheme: light)").matches) ? "light" : "dark";
-    document.documentElement.dataset.theme = _th;
-  }
-  // iframe 内且无本地存档：保持 <html data-theme="dark"> 初值不动，避免闪
-  // （揭幕交给紧随其后的 earlyThemeSync；纯 CSS 动画保证 500ms 兜底显示）
-  if(_th === "light" || _th === "dark" || !_inFrame){
-    document.documentElement.classList.remove("theme-pending");
-  }
-}catch(e){ document.documentElement.classList.remove("theme-pending"); }
+  const initial = window.self !== window.top ? root.dataset.theme
+    : matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  root.dataset.themeInitial = initial;
+  root.dataset.themeChoice = valid(choice) ? choice : "";
+  root.dataset.theme = choice === "light" || choice === "dark" ? choice : initial;
+  if(choice === "light" || choice === "dark") root.classList.remove("theme-pending");
+})();
 </script>
 <style>
 /* ===== 视觉重构：Scintilla Control Room =====
@@ -1137,6 +1122,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;op
     <span class="conn"><span class="p" id="conn_dot"></span><span id="conn_txt">连接中…</span></span>
     <span class="mode-tag" id="mode_tag">模式 <b>…</b></span>
     <button class="themebtn" id="themebtn" onclick="toggleTheme()" title="切换浅色 / 深色"><span class="ti" id="theme_ico">☀</span><span id="theme_txt">浅色</span></button>
+    <button class="themebtn" id="theme_follow" type="button" aria-pressed="false" onclick="toggleThemeFollow()">跟随主题</button>
     <button class="winbtn" id="winbtn" style="display:none" onclick="openStandalone()">⧉ 新窗口打开</button>
   </div>
 </div>
@@ -1211,9 +1197,11 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;op
     <div class="grid server-monitor">
       <div class="card server-status-card">
         <h3><span class="dot" style="background:var(--ok)"></span>实时状态 <span class="right">
-          <button class="jump" id="sv_poll_jump" type="button" title="到设置页修改监控刷新间隔">每 10 秒刷新</button>
+          <span class="badge" id="sv_stream_mode" role="status">正在连接</span>
+          <button class="jump" id="sv_poll_jump" type="button" title="到设置页修改监控刷新间隔" hidden>每 10 秒刷新</button>
           <button id="sv_refresh" type="button">刷新</button>
         </span></h3>
+        <div class="hint" id="sv_stream_stale" role="status" hidden></div>
         <div id="sv_status" role="status" aria-live="polite" aria-atomic="true"><span class="muted">加载中…</span></div>
         <div class="hint" id="sv_ver_caps" style="margin-top:6px"></div>
         <div class="progress" id="sv_prog_wrap" style="display:none"><i id="sv_prog"></i></div>
@@ -2355,8 +2343,10 @@ function switchTab(name, serverSection){
   if(name==="server"){
     const tab = serverTabs.find(button => button.dataset.serverTab === serverSection);
     if(tab) switchServerTab(tab);
-    else syncServerMonitor();
-    loadServer();
+    else{
+      syncServerMonitor();
+      loadServerRosterWhenVisible();
+    }
   }
   if(name==="knowledge") loadKnowledge();
   if(name==="workflow") loadWorkflow();
@@ -2381,6 +2371,7 @@ function switchServerTab(selectedTab){
     $(tab.getAttribute("aria-controls")).hidden = !selected;
   }
   syncServerMonitor();
+  loadServerRosterWhenVisible();
   syncServerWorld();
   syncServerChat();
 }
@@ -3847,6 +3838,9 @@ function bindPlayerAdmin(){
 
 // ============ 服务器页 ============
 const MONITOR_POLL_DEFAULT_SECONDS = 10;
+const MONITOR_STREAM_RETRY_MS = 1500;
+const MONITOR_STREAM_PROBE_MS = 15000;
+const MONITOR_STREAM_IDLE_MS = 25000;
 let monitorPollSeconds = MONITOR_POLL_DEFAULT_SECONDS;
 let monitorTimer;
 let monitorActive = false;
@@ -3855,6 +3849,11 @@ let monitorPollingEpoch;
 let serverStatusRequest;
 let serverEventsRequest;
 let serverEventsMarkup;
+let monitorStream;
+let monitorStreamRetry;
+let monitorStreamMode;
+let monitorStreamFailures = 0;
+let monitorLatestSample;
 
 function applyMonitorInterval(value){
   const saved = String(value ?? "");
@@ -3874,13 +3873,148 @@ function monitorIsVisible(){
     && !pageRequests.signal.aborted && $("page_server").classList.contains("active") && !$("server_panel_monitor").hidden;
 }
 
+function showMonitorStreamMode(state, unauthorized = false){
+  const badge = $("sv_stream_mode");
+  const labels = {
+    connecting:"正在连接", sse:"实时推送", reconnecting:"正在重连",
+    poll:unauthorized ? "轮询模式 · 推送未授权" : "轮询模式",
+  };
+  if(badge.textContent !== labels[state]) badge.textContent = labels[state];
+  badge.className = "badge " + (state === "sse" ? "ok" : state === "connecting" ? "" : "warn");
+  $("sv_poll_jump").hidden = state !== "poll";
+  monitorStreamMode = state;
+}
+
+function unsubscribeMonitorBridge(id){
+  return Promise.resolve().then(() => bridge.unsubscribeSSE(id)).catch(() => {});
+}
+
+function closeMonitorStream(){
+  const attempt = monitorStream;
+  monitorStream = undefined;
+  if(!attempt) return;
+  clearTimeout(attempt.watchdog);
+  attempt.controller.abort();
+  if(attempt.bridgeId) unsubscribeMonitorBridge(attempt.bridgeId);
+}
+
+function monitorStreamFailed(attempt, error){
+  if(attempt !== monitorStream) return;
+  closeMonitorStream();
+  if(!monitorIsVisible()) return;
+  const unauthorized = error?.status === 401 || /\b401\b|未授权|登录|unauthorized/i.test(error?.message || "");
+  ++monitorStreamFailures;
+  if(unauthorized || !monitorLatestSample || monitorStreamFailures >= 3){
+    const enteringPoll = monitorStreamMode !== "poll";
+    showMonitorStreamMode("poll", unauthorized);
+    if(enteringPoll) loadServerStatus();
+  }else if(monitorStreamMode !== "poll") showMonitorStreamMode("reconnecting");
+  monitorStreamRetry = setTimeout(startMonitorStream,
+    monitorStreamMode === "poll" ? MONITOR_STREAM_PROBE_MS : MONITOR_STREAM_RETRY_MS);
+}
+
+function monitorStreamActivity(attempt){
+  if(attempt !== monitorStream) return;
+  clearTimeout(attempt.watchdog);
+  attempt.watchdog = setTimeout(() => monitorStreamFailed(attempt), MONITOR_STREAM_IDLE_MS);
+}
+
+function receiveMonitorSample(attempt, payload){
+  if(attempt !== monitorStream || !monitorIsVisible() || typeof payload?.ok !== "boolean") return;
+  const now = Date.now();
+  attempt.firstSampleAt ??= now;
+  // 一帧后又断开的连接仍计入连续断连。稳定推送后才重新计数。
+  if(monitorStreamMode === "poll" || now - attempt.firstSampleAt >= 2 * MONITOR_STREAM_RETRY_MS){
+    monitorStreamFailures = 0;
+  }
+  monitorLatestSample = payload;
+  showMonitorStreamMode("sse");
+  renderServerStatus(payload);
+}
+
+async function readMonitorStream(attempt){
+  const response = await fetch(DIRECT_PREFIX + "server/stream", {
+    credentials:"same-origin", headers:{Accept:"text/event-stream"}, signal:attempt.controller.signal,
+  });
+  if(!response.ok) throw Object.assign(new Error("推送连接失败"), {status:response.status});
+  if(!response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream") || !response.body){
+    throw new Error("未收到监控推送流");
+  }
+  monitorStreamActivity(attempt);
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  let buffer = "", data = [], eventType = "";
+  try{
+    while(attempt === monitorStream){
+      const {done, value} = await reader.read();
+      if(done) break;
+      monitorStreamActivity(attempt);
+      buffer += decoder.decode(value, {stream:true});
+      let end;
+      while((end = buffer.indexOf("\n")) >= 0){
+        const line = buffer.slice(0, end).replace(/\r$/, "");
+        buffer = buffer.slice(end + 1);
+        if(!line){
+          if(eventType === "status" && data.length){
+            let payload;
+            try{ payload = JSON.parse(data.join("\n")); }catch(_){}
+            receiveMonitorSample(attempt, payload);
+          }
+          data = [];
+          eventType = "";
+        }else if(line.startsWith("event:")) eventType = line.slice(6).trim();
+        else if(line.startsWith("data:")) data.push(line.slice(5).replace(/^ /, ""));
+      }
+    }
+  }finally{
+    reader.releaseLock();
+  }
+}
+
+async function startMonitorStream(){
+  if(!monitorIsVisible() || monitorStream) return;
+  const attempt = {controller:new AbortController()};
+  monitorStream = attempt;
+  monitorStreamActivity(attempt);
+  try{
+    if(mode === "bridge"){
+      // AstrBot 的父页同源取流，登录 cookie 随请求发送。
+      const id = await bridge.subscribeSSE(P + "server/stream", {
+        // 父页处理注释心跳，只会上报数据和 EOF / 读取错误。
+        // 握手完成后由父页判断连接断开，避免 RCON 尚未采完时误回退。
+        onOpen:() => clearTimeout(attempt.watchdog),
+        onMessage:event => {
+          if(event.eventType === "status") receiveMonitorSample(attempt, event.parsed);
+        },
+        onError:error => monitorStreamFailed(attempt, error),
+        onClose:() => monitorStreamFailed(attempt),
+      });
+      if(attempt === monitorStream) attempt.bridgeId = id;
+      else await unsubscribeMonitorBridge(id);
+      return;
+    }
+    await readMonitorStream(attempt);
+    monitorStreamFailed(attempt);
+  }catch(error){
+    monitorStreamFailed(attempt, error);
+  }
+}
+
 function syncServerMonitor(){
   clearTimeout(monitorTimer);
   const active = monitorIsVisible();
   if(active !== monitorActive){
     monitorActive = active;
     ++monitorEpoch;
-    if(active) refreshServerMonitor();
+    if(active){
+      monitorStreamFailures = 0;
+      monitorLatestSample = undefined;
+      showMonitorStreamMode("connecting");
+      startMonitorStream();
+      refreshServerMonitor();
+    }else{
+      clearTimeout(monitorStreamRetry);
+      closeMonitorStream();
+    }
   }else if(active && monitorPollingEpoch !== monitorEpoch){
     monitorTimer = setTimeout(refreshServerMonitor, monitorPollSeconds * 1000);
   }
@@ -3891,7 +4025,7 @@ async function refreshServerMonitor(){
   if(!monitorIsVisible() || monitorPollingEpoch === revision) return;
   monitorPollingEpoch = revision;
   try{
-    await Promise.all([loadServerStatus(), loadServerEvents()]);
+    await Promise.all([monitorStreamMode === "poll" && loadServerStatus(), loadServerEvents()]);
   }finally{
     if(revision === monitorEpoch){
       monitorPollingEpoch = undefined;
@@ -4259,6 +4393,7 @@ function bindWorld(){
 }
 
 function loadServerStatus(){
+  if(monitorIsVisible() && monitorStreamMode === "sse") return Promise.resolve(monitorLatestSample);
   const revision = monitorEpoch;
   if(serverStatusRequest?.revision !== revision){
     const active = monitorActive;
@@ -4266,7 +4401,9 @@ function loadServerStatus(){
       .catch(() => ({ok:false,error:"请求失败"}))
       .then(response => {
         const result = response || {ok:false,error:"响应缺失"};
-        if(active && revision === monitorEpoch) renderServerStatus(result);
+        if(monitorStreamMode !== "sse"){
+          if(active && revision === monitorEpoch) renderServerStatus(result);
+        }
         return result;
       })
       .finally(() => { if(serverStatusRequest?.request === request) serverStatusRequest = null; });
@@ -4275,21 +4412,38 @@ function loadServerStatus(){
   return serverStatusRequest.request;
 }
 
-const serverRefreshButtons = ["sv_refresh", "sv_players_refresh", "sv_whitelist_refresh", "sv_audit_refresh"].map($);
+async function refreshServerMonitorNow(){
+  const button = $("sv_refresh"), status = $("sv_status");
+  button.disabled = true;
+  status.classList.add("is-loading");
+  status.setAttribute("aria-busy", "true");
+  try{
+    await Promise.all([monitorStreamMode === "poll" && loadServerStatus(), loadServerEvents()]);
+  }finally{
+    button.disabled = false;
+    status.classList.remove("is-loading");
+    status.removeAttribute("aria-busy");
+  }
+}
+
+const serverRefreshButtons = ["sv_players_refresh", "sv_whitelist_refresh", "sv_audit_refresh"].map($);
+function loadServerRosterWhenVisible(){
+  if(mode !== "unknown" && (!$("server_panel_players").hidden || !$("server_panel_audit").hidden)){
+    loadServer();
+  }
+}
+
 async function loadServer(){
   const signal = pageRequests.signal;
   if(loadServer._pending || playerActionBusy || signal.aborted) return;
-  const status = $("sv_status"), players = $("sv_players");
+  const players = $("sv_players");
   loadServer._pending = true;
   disablePlayerButtons();
-  status.classList.add("is-loading");
   players.classList.add("is-loading");
-  status.setAttribute("aria-busy", "true");
   players.setAttribute("aria-busy", "true");
   for(const button of serverRefreshButtons) button.disabled = true;
   try{
     // 保留上一份内容，查询期间只降低明度，避免成功 / 失败两种高度切换造成页面跳动。
-    loadServerEvents();
     const [r, bans] = await Promise.all([
       loadServerStatus(),
       callGet("player/bans").catch(() => null),
@@ -4304,9 +4458,7 @@ async function loadServer(){
     renderPlayerAudit(audit, admin, bans);
   }finally{
     loadServer._pending = false;
-    status.classList.remove("is-loading");
     players.classList.remove("is-loading");
-    status.removeAttribute("aria-busy");
     players.removeAttribute("aria-busy");
     for(const button of serverRefreshButtons) button.disabled = false;
     syncBanBatchControls();
@@ -4315,6 +4467,11 @@ async function loadServer(){
 
 function renderServerStatus(r){
   const status = $("sv_status");
+  const stale = $("sv_stream_stale");
+  stale.hidden = r.stale !== true;
+  const age = Number.isFinite(r.sampled_at) ? Math.max(0, Math.floor(Date.now() / 1000 - r.sampled_at)) : null;
+  const freshness = stale.hidden ? "" : age === null ? "数据已过期 · 暂无成功采样" : `数据已过期 · 上次采样距今 ${age} 秒`;
+  if(stale.textContent !== freshness) stale.textContent = freshness;
   // 版本能力不依赖 RCON，连接失败时仍可显示。
   renderVersionCaps(r.version_caps || null, "sv_ver_caps");
   if(!r.ok){
@@ -6683,7 +6840,7 @@ async function loadSettings(){
   // v0.22.7：版本能力与设置页同刷 —— 保存后会回到这里，因此改完版本**不必重启插件**
   // 就能看见新结论（「来源：手动声明」会立刻亮出来）。
   syncAnimatedSelects();
-  refreshVersionCaps();
+  if($("page_settings").classList.contains("active")) refreshVersionCaps();
 }
 // v0.23.5：落盘失败告警。后端的写接口遇到「内存改成功、磁盘没写成功」时会回
 // save_warning —— 这类失败最阴：功能当下照用，只有重启后才暴露"改动全没了"。
@@ -7457,6 +7614,7 @@ function bind(){
     switchTab("settings");
     jumpToCard("cfg_monitor_poll", {focus:true});
   };
+  $("sv_refresh").onclick = refreshServerMonitorNow;
   for(const button of serverRefreshButtons) button.onclick = loadServer;
   $("sv_ev_refresh").onclick = loadServerEvents;
   const wfRefresh = $("wf_refresh");
@@ -7613,91 +7771,122 @@ function bind(){
   if(typeof syncKbProviderLocks === "function") syncKbProviderLocks();
 }
 
-// ============ 主题切换（v0.21.13 / v0.23.4）============
-// 按钮放顶栏右上角。页面本身是 <html data-theme="..."> 驱动，JS 只负责改这个属性 + 同步按钮文案。
-//
-// v0.23.4 修复「每次进来都变回浅色」：AstrBot 的插件页嵌在 iframe 里，
-// 该环境下 localStorage 可能整个抛 SecurityError（catch 一吞就静默回退系统偏好），
-// 于是改为三级存储 —— localStorage（快）→ cookie（次选）→ 后端（权威，重启也在）。
+// ============ 主题切换 ============
 const THEME_KEY = "mcctrl_theme";
-function applyTheme(t){
-  t = (t === "light") ? "light" : "dark";
-  document.documentElement.dataset.theme = t;
-  const ico = $("theme_ico"), txt = $("theme_txt");
-  if(ico) ico.textContent = (t === "light") ? "☾" : "☀";
-  if(txt) txt.textContent = (t === "light") ? "深色" : "浅色";   // 写「点一下会变成什么」
-}
-function saveThemeLocal(t){
-  try{ localStorage.setItem(THEME_KEY, t); }catch(e){}
-  try{ document.cookie = THEME_KEY + "=" + t + ";path=/;max-age=31536000;SameSite=Lax"; }catch(e){}
-}
-function toggleTheme(){
-  const nxt = (document.documentElement.dataset.theme === "light") ? "dark" : "light";
-  saveThemeLocal(nxt);
-  applyTheme(nxt);
-  // 本地存不住时（iframe / 不透明源）以后端为准
-  try{ callPost("ui/theme/save", {theme: nxt}).catch(()=>{}); }catch(e){}
-}
-applyTheme(document.documentElement.dataset.theme);   // 脚本在 body 末尾，按钮已存在，先同步一次文案
-window.toggleTheme = toggleTheme;                     // 本页脚本在 IIFE 里，内联 onclick 必须走 window
+const themeRoot = document.documentElement;
+const systemTheme = matchMedia("(prefers-color-scheme: light)");
+let themeChoice = themeRoot.dataset.themeChoice || null;
+let themeReady = !themeRoot.classList.contains("theme-pending");
+let themeSave = Promise.resolve();
+let parentThemeRoot;
+try{ if(inIframe()) parentThemeRoot = window.parent.document.documentElement; }catch(e){}
 
-// v0.23.4 消除闪烁：不等 boot()（那个要等 selectApi 判定 mode，bridge 握手慢时
-// 会拖上几百毫秒甚至 3 秒兜底），这里立刻抢先问一次后端主题。
-// bridge.apiGet 多数情况可直接调用；万一不行再退到 ready()。
-function readLocalTheme_(){
-  try{ const v = localStorage.getItem(THEME_KEY); if(v === "light" || v === "dark") return v; }catch(e){}
+function readBridgeTheme(){
   try{
-    const m = document.cookie.match(/(?:^|;\s*)mcctrl_theme=(light|dark)/);
-    if(m) return m[1];
+    const isDark = bridge?.getContext?.()?.isDark;
+    if(typeof isDark === "boolean") return isDark ? "dark" : "light";
   }catch(e){}
   return null;
 }
-(function earlyThemeSync(){
-  if(!bridge || !inIframe()) return;         // 独立窗口靠本地存储即可
-  if(readLocalTheme_()) return;              // 本地有权威值，不打扰后端
-  const signal = pageRequests.signal;
-  const soft = fn => Promise.resolve().then(fn).catch(() => null);
-  const readTheme = () => bridgeRequest("GET", "ui/theme", undefined, 6000, signal);
-  soft(readTheme)
-    .then(r => (signal.aborted || (r && (r.theme === "light" || r.theme === "dark")))
-      ? r?.theme
-      : soft(() => bridge.ready()).then(() => soft(readTheme))
-          .then(r2 => r2 && r2.theme))
-    .then(t => {
-      if(!signal.aborted && (t === "light" || t === "dark") && t !== document.documentElement.dataset.theme){
-        applyTheme(t);
-        saveThemeLocal(t);
-      }
-    })
-    .catch(()=>{})
-    .then(()=>{ document.documentElement.classList.remove("theme-pending"); });   // 揭幕
-})();
-
-// v0.23.4：本地存储拿不到有效值时，问后端要权威主题。
-// 注意：必须等 selectApi() 定下 mode 之后再调（见 boot）——
-// 否则 mode 还是 "unknown"，会走 directApi，而在 AstrBot 的 iframe（不透明源）
-// 里 fetch 是发不出去的，只有 bridge 可用。
-async function syncThemeFromBackend(){
-  const cur = document.documentElement.dataset.theme;
-  let local = null;
-  try{ local = localStorage.getItem(THEME_KEY); }catch(e){}
-  if(!local){
-    // 同上：不透明源 iframe 里读 document.cookie 也会抛，必须自包 try
-    try{
-      const m = document.cookie.match(/(?:^|;\s*)mcctrl_theme=(light|dark)/);
-      local = m ? m[1] : null;
-    }catch(e){ local = null; }
-  }
-  if(local === "light" || local === "dark") return;   // 本地有存档，无需打扰后端
-  try{
-    const r = await callGet("ui/theme");
-    const t = r && r.theme;
-    if((t === "light" || t === "dark") && t !== cur){
-      applyTheme(t);
-      saveThemeLocal(t);
-    }
-  }catch(e){ console.warn("[mc_control] 读取后端主题偏好失败，沿用系统偏好:", e); }
+function followTheme(){
+  const hostTheme = readBridgeTheme();
+  if(hostTheme) return hostTheme;
+  const parentTheme = parentThemeRoot?.dataset.theme;
+  if(parentTheme === "light" || parentTheme === "dark") return parentTheme;
+  return systemTheme.matches ? "light" : "dark";
 }
+function paintTheme(){
+  if(!themeReady) return;
+  const follow = themeChoice === "follow";
+  const t = follow ? followTheme() : themeChoice || themeRoot.dataset.themeInitial || "dark";
+  themeRoot.dataset.theme = t;
+  // Bridge 写入原生控件的 color-scheme，手动锁定时由插件重新应用。
+  themeRoot.style.colorScheme = t;
+  $("theme_ico").textContent = t === "light" ? "☾" : "☀";
+  $("theme_txt").textContent = t === "light" ? "深色" : "浅色";
+  const button = $("theme_follow");
+  button.setAttribute("aria-pressed", String(follow));
+  button.title = follow ? `跟随主题（当前：${t === "light" ? "浅色" : "深色"}）` : "跟随主题";
+  button.setAttribute("aria-label", button.title);
+}
+function saveThemeLocal(choice, previous){
+  const manual = choice === "follow" ? previous : choice;
+  const write = (key, value) => {
+    try{ localStorage.setItem(key, value); }catch(e){}
+    try{ document.cookie = key + "=" + value + ";path=/;max-age=31536000;SameSite=Lax"; }catch(e){}
+  };
+  if(manual === "light" || manual === "dark") write(THEME_KEY + "_manual", manual);
+  write(THEME_KEY, choice);
+}
+function chooseTheme(choice){
+  const previous = themeChoice;
+  themeChoice = choice;
+  saveThemeLocal(choice, previous);
+  paintTheme();
+  const signal = pageRequests.signal;
+  themeSave = themeSave.then(async () => {
+    if(!signal.aborted) await callPost("ui/theme/save", {theme:choice});
+  }).catch(()=>{});
+}
+window.toggleTheme = () => chooseTheme(themeRoot.dataset.theme === "light" ? "dark" : "light");
+window.toggleThemeFollow = () => chooseTheme(themeChoice === "follow" ? themeRoot.dataset.theme : "follow");
+
+function refreshFollowTheme(){
+  if(themeChoice === "follow") paintTheme();
+}
+if(parentThemeRoot){
+  new MutationObserver(refreshFollowTheme).observe(parentThemeRoot, {attributes:true, attributeFilter:["data-theme"]});
+}
+systemTheme.addEventListener?.("change", refreshFollowTheme);
+// SDK 会先改 <html> 的主题再通知业务脚本，手动模式也要重申自己的选择。
+try{ bridge?.onContext?.(paintTheme); }catch(e){}
+
+async function initializeTheme(){
+  if(themeReady){
+    paintTheme();
+    return;
+  }
+  const pageSignal = pageRequests.signal;
+  const lifetime = new AbortController();
+  const signal = lifetime.signal;
+  const abort = () => lifetime.abort();
+  const timer = setTimeout(abort, 2400);
+  pageSignal.addEventListener("abort", abort, {once:true});
+  let onAbort;
+  try{
+    if(pageSignal.aborted) return;
+    const embeddedBridge = inIframe() && bridge;
+    if(embeddedBridge && (!themeChoice || !readBridgeTheme())){
+      await Promise.race([
+        bridge.ready(),
+        new Promise(resolve => {
+          onAbort = resolve;
+          signal.addEventListener("abort", onAbort, {once:true});
+        }),
+      ]);
+    }
+    if(signal.aborted) return;
+    if(!themeChoice){
+      const reply = embeddedBridge
+        ? await bridgeRequest("GET", "ui/theme", undefined, 2400, signal)
+        : await directApi("ui/theme", "GET", undefined, signal);
+      if(["light", "dark", "follow"].includes(reply?.theme)){
+        themeChoice = reply.theme;
+        saveThemeLocal(themeChoice);
+      }
+    }
+  }catch(e){
+    // Bridge 或后端不可达时，以已保存的偏好和可用的本地主题来源揭幕。
+  }finally{
+    clearTimeout(timer);
+    pageSignal.removeEventListener("abort", abort);
+    if(onAbort) signal.removeEventListener("abort", onAbort);
+    themeReady = true;
+    paintTheme();
+    themeRoot.classList.remove("theme-pending");
+  }
+}
+initializeTheme();
 
 // ============ 初始化 ============
 // v0.20.1 修复：必须等 DOM 解析完成再 bind —— 本页两个 modal（#fp_modal / #bind_modal）
@@ -7742,13 +7931,12 @@ function boot(){
     bindConsole();
     loadOverview();
     syncServerMonitor();
-    loadServer();
+    loadServerRosterWhenVisible();
     loadKnowledge();
     checkFingerprintNotice();
     loadWorkflow();
     loadSettings();
     loadColors();
-    syncThemeFromBackend();   // v0.23.4：mode 已定，此时走 bridge 才发得出去
   });
 }
 if(document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
