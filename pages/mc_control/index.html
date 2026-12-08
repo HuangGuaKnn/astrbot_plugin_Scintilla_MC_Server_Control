@@ -4016,7 +4016,6 @@ function createPageStream({channel, isVisible, onMode, onSample, getCursor = () 
 
   function activity(attempt){
     if(attempt !== stream) return;
-    if(channel !== "metrics" && attempt.watchdog !== undefined && attempt.firstSampleAt === undefined) return;
     clearTimeout(attempt.watchdog);
     attempt.watchdog = setTimeout(() => failed(attempt), MONITOR_STREAM_IDLE_MS);
   }
@@ -4195,13 +4194,18 @@ function updateWorldButtons(){
   }
 }
 
+function worldClockCalibration(payload){
+  const age = Number.isFinite(payload.sampled_at) ? Math.max(0, Date.now() - payload.sampled_at * 1000) : 0;
+  return {...payload, received:performance.now() - age};
+}
+
 function renderWorldClock(data){
   const cell = $("world_daytime"), note = $("world_clock_note");
   const sample = worldCalibration;
   let label = sample ? "—" : data?.daytime?.clock || "—", explanation = "", calibratedAt = "";
   if(sample && Number.isInteger(sample.daytime) && sample.daytime >= 0 && sample.daytime < 24000){
     const seconds = Math.max(0, Math.floor((performance.now() - sample.received) / 1000));
-    const advances = worldStream.mode === "sse" && sample.daylight_cycle === true;
+    const advances = worldStream.mode !== "poll" && sample.daylight_cycle === true;
     const ticks = sample.daytime + (advances ? seconds * 20 : 0);
     const current = ticks % 24000;
     const hh = Math.floor(current / 1000 + 6) % 24;
@@ -4209,7 +4213,7 @@ function renderWorldClock(data){
     const day = Number.isInteger(sample.day) ? `Day ${sample.day + Math.floor(ticks / 24000)} · ` : "";
     label = `${day}${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
     const origin = advances ? "按 20 tick/s 推算" : sample.daylight_cycle === false ? "昼夜循环已冻结" : "服务端校准值";
-    explanation = `${origin} · ${seconds} 秒前收到校准`;
+    explanation = `${origin} · ${seconds} 秒前校准`;
     if(Number.isFinite(sample.sampled_at)) calibratedAt = `服务端校准时间 ${new Date(sample.sampled_at * 1000).toLocaleString()}`;
   }
   if(cell.textContent !== label) cell.textContent = label;
@@ -4227,8 +4231,8 @@ function showWorldStreamMode(state, unauthorized, previous){
   badge.hidden = !labels[state];
   badge.textContent = labels[state] || "";
   badge.className = "badge " + (state === "sse" ? "ok" : "warn");
+  if(state === "poll") worldCalibration = undefined;
   if(state === "poll" && (previous === "sse" || previous === "reconnecting") && worldIsVisible()){
-    worldCalibration = undefined;
     if(worldPending !== worldEpoch) loadWorld();
   }
   renderWorldClock(worldData);
@@ -4237,24 +4241,27 @@ function showWorldStreamMode(state, unauthorized, previous){
 
 function receiveWorldSample(payload){
   if(!worldIsVisible() || worldWriting || worldSelection) return;
-  worldCalibration = {...payload, received:performance.now()};
-  if(worldData && payload.daylight_status){
-    worldData = {...worldData, daylight:payload.daylight_status};
-  }
+  if(Number.isFinite(payload.sampled_at) && payload.sampled_at < worldCalibration?.sampled_at) return;
+  worldCalibration = worldClockCalibration(payload);
   renderWorld(worldData);
 }
 
 function renderWorld(data){
   const admin = data?.authorized === true;
-  const {daylight, recent, info, disabled} = data || {};
+  const {recent, info, disabled} = data || {};
   const daytime = worldCalibration?.daytime_status || data?.daytime;
+  const daylight = worldCalibration?.daylight_status || data?.daylight;
+  const freezeReadOnly = daylight?.name === "minecraft:advance_time";
+  const freezeNote = freezeReadOnly ? "快捷冻结按钮暂不支持 minecraft:advance_time" : "";
   renderWorldClock(data);
   $("world_weather").textContent = recent?.weather
     ? `最近一次设置 · ${WORLD_OPTIONS.weather[recent.weather]}` : "未知（无查询命令）";
   worldMarkup("world_daytime_note", worldFailure(daytime) ||
     (data?.ok === false && !worldCalibration ? '<span class="muted">无法读取世界状态</span>' :
       daytime?.boundary_confirmed === false ? '<span class="muted">游戏时间响应边界未确认</span>' : ""));
-  worldMarkup("world_daylight_note", worldFailure(daylight));
+  worldMarkup("world_daylight_note", (freezeReadOnly
+    ? `<span class="muted">来源 <code>${escServer(daylight.name)}</code> · ${escServer(freezeNote)}</span>` : "") +
+    worldFailure(daylight));
 
   $("world_actions_column").hidden = $("world_actions_cell").hidden = !admin;
   for(const cell of $("server_panel_world").querySelectorAll(".world-dimension-note")) cell.hidden = !admin;
@@ -4263,7 +4270,7 @@ function renderWorld(data){
     const current = action === "freeze" && daylight?.state === "ok"
       ? (daylight.value ? "off" : "on") : null;
     const buttons = admin ? Object.entries(options).map(([value, label]) => {
-      const reason = disabled?.[action]?.[value];
+      const reason = disabled?.[action]?.[value] || (action === "freeze" ? freezeNote : "");
       const pressed = action === "freeze" && current !== null ? ` aria-pressed="${value === current}"` : "";
       const unavailable = reason ? ` disabled data-unavailable="1" title="${escServer(reason)}"` : "";
       return `<button type="button" class="btn sm${value === current ? " primary" : ""}" data-world-action="${action}" data-world-value="${value}"${pressed}${unavailable}>${label}</button>`;
@@ -4277,8 +4284,9 @@ function renderWorld(data){
       : '<span class="muted">未知（未回读）</span>');
   }
   worldMarkup("world_freeze", daylight?.state === "ok"
-    ? `${daylight.value ? "关" : "开"} ${daylight.boundary_confirmed === false
-      ? playerBadge("unrecognized", "边界未确认") : playerBadge("ok", "已回读")}` : '<span class="muted">未知</span>');
+    ? `${daylight.value ? "关" : "开"} ${freezeReadOnly ? playerBadge("unrecognized", "只读观测")
+      : daylight.boundary_confirmed === false ? playerBadge("unrecognized", "边界未确认") : playerBadge("ok", "已回读")}`
+    : '<span class="muted">未知</span>');
   for(const key of ["seed", "size", "saved"]){
     const field = info?.[key];
     if(field?.state === "ok"){
@@ -4375,18 +4383,21 @@ async function loadWorldRules(group){
   }
 }
 
+function worldTabSelected(){
+  return $("page_server").classList.contains("active") && !$("server_panel_world").hidden;
+}
+
 function worldIsVisible(){
-  return mode !== "unknown" && !document.hidden && !pageRequests.signal.aborted
-    && $("page_server").classList.contains("active") && !$("server_panel_world").hidden;
+  return mode !== "unknown" && !document.hidden && !pageRequests.signal.aborted && worldTabSelected();
 }
 
 function syncServerWorld(){
   clearTimeout(worldTimer);
+  if(!worldTabSelected() || pageRequests.signal.aborted) worldCalibration = undefined;
   const active = worldIsVisible();
   if(active !== worldActive){
     worldActive = active;
     ++worldEpoch;
-    worldCalibration = undefined;
     if(active){
       loadWorld(true);
       loadWorldRules("common");
@@ -4419,15 +4430,21 @@ async function loadWorld(details = false){
   clearTimeout(worldTimer);
   worldPending = revision;
   updateWorldButtons();
-  const started = performance.now();
+  const calibrationAtStart = worldCalibration;
   try{
     const result = await callWorldGet("world/status", includeDetails ? {details:"1"} : undefined).catch(() => null);
     if(revision !== worldEpoch || worldWriting || worldSelection) return;
     if(result?.ok === true){
-      if(worldCalibration){
-        const timed = Number.isFinite(result.daytime_sampled_at) && Number.isFinite(worldCalibration.sampled_at);
-        const current = timed ? result.daytime_sampled_at >= worldCalibration.sampled_at : worldCalibration.received <= started;
-        if(current) worldCalibration = undefined;
+      const sampledAt = result.daytime_sampled_at;
+      const current = Number.isFinite(worldCalibration?.sampled_at)
+        ? sampledAt >= worldCalibration.sampled_at : worldCalibration === calibrationAtStart;
+      if(current && Number.isFinite(sampledAt) && result.daytime?.state === "ok" &&
+          (worldStream.mode === "sse" || (worldCalibration && worldStream.mode !== "poll"))){
+        worldCalibration = worldClockCalibration({
+          daytime:result.daytime.value, day:result.day, sampled_at:sampledAt,
+          daylight_cycle:result.daylight?.state === "ok" ? result.daylight.value : null,
+          daytime_status:result.daytime, daylight_status:result.daylight,
+        });
       }
       const previousInfo = worldData?.remote === result.remote && worldData?.authorized === result.authorized
         ? worldData?.info : null;

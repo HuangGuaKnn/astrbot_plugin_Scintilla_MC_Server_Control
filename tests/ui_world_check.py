@@ -25,6 +25,7 @@ class Scenario:
         self.recent = {}
         self.daylight = True
         self.clock = "07:00"
+        self.world_status = {}
         self.raw_weather = ""
         self.write_eof = False
         self.rule_reads = 0
@@ -64,7 +65,7 @@ class Scenario:
             self.reads.append(details)
             status = {"ok": True, "authorized": self.admin, "remote": self.remote,
                       "daytime": {**field(1000), "clock": self.clock}, "daylight": field(self.daylight),
-                      "recent": self.recent, "disabled": {}}
+                      "recent": self.recent, "disabled": {}, **self.world_status}
             if details and not self.remote:
                 status["info"] = {"seed": field("-4172144997902289642"),
                                   "size": field(24576), "saved": field(1795829416)}
@@ -374,8 +375,7 @@ def test_world_reads_do_not_retry_in_bridge(scenario):
     assert page.frame(url=PAGE_URL).evaluate("window.worldBridgeReads") == ["page/world/status", "page/world/rules"]
 
 
-def test_world_stream_clock(scenario):
-    page = scenario.page
+def install_world_feed(page):
     start = datetime(2026, 12, 8, tzinfo=timezone.utc)
     page.clock.install(time=start)
     page.clock.pause_at(start + timedelta(seconds=1))
@@ -389,11 +389,16 @@ def test_world_stream_clock(scenario):
         const stream = new ReadableStream({start(controller) { window.worldFeed = controller; }});
         return Promise.resolve(new Response(stream, {headers:{'Content-Type':'text/event-stream'}}));
       };
-      window.pushWorld = (daytime, day, daylight_cycle, type = 'world') => window.worldFeed.enqueue(encoder.encode(
-        'event: ' + type + '\ndata: ' + JSON.stringify({daytime, day, daylight_cycle, sampled_at: Date.now() / 1000}) + '\n\n'
+      window.pushWorld = (daytime, day, daylight_cycle, type = 'world', age = 0) => window.worldFeed.enqueue(encoder.encode(
+        'event: ' + type + '\ndata: ' + JSON.stringify({daytime, day, daylight_cycle, sampled_at: Date.now() / 1000 - age}) + '\n\n'
       ));
       window.pingWorld = () => window.worldFeed.enqueue(encoder.encode(': ping\n\n'));
     })()""")
+
+
+def test_world_stream_clock(scenario):
+    page = scenario.page
+    install_world_feed(page)
     scenario.open()
     page.wait_for_function("Boolean(window.worldFeed)")
     clock = page.locator("#world_daytime")
@@ -407,7 +412,7 @@ def test_world_stream_clock(scenario):
     page.clock.run_for(15000)
     if clock.inner_text() != "Day 128 · 06:36":
         raise AssertionError("W2 昼夜钟须以 20 tick/s 按游戏时钟推算 30 秒")
-    if "按 20 tick/s 推算" not in note.inner_text() or "30 秒前收到校准" not in note.inner_text():
+    if "按 20 tick/s 推算" not in note.inner_text() or "30 秒前校准" not in note.inner_text():
         raise AssertionError("W4 世界时间须同时标注推算口径和校准年龄")
     expect(note).to_have_attribute("title", re.compile("服务端校准时间"))
 
@@ -428,10 +433,135 @@ def test_world_stream_clock(scenario):
     expect(note).to_be_hidden()
 
 
+def test_clock_reuses_fresh_calibration(scenario):
+    page = scenario.page
+    install_world_feed(page)
+    scenario.open()
+    page.wait_for_function("Boolean(window.worldFeed)")
+    clock = page.locator("#world_daytime")
+    note = page.locator("#world_clock_note")
+    page.evaluate("window.pushWorld(0, 128, true, 'world', 5)")
+    expect(clock, "W1 缓存帧必须扣除 5 秒采样年龄").to_have_text("Day 128 · 06:06")
+    expect(note).to_contain_text("5 秒前校准")
+
+    def set_visibility(hidden):
+        return page.evaluate("""hidden => {
+            Object.defineProperty(document, 'hidden', {configurable:true, value:hidden});
+            document.dispatchEvent(new Event('visibilitychange'));
+            return document.getElementById('world_daytime').textContent;
+        }""", hidden)
+
+    def set_status(day, ticks):
+        scenario.world_status = {"daytime": {**field(ticks), "clock": "07:00"}, "day": day,
+                                 "daytime_sampled_at": page.evaluate("Date.now() / 1000")}
+
+    set_visibility(True)
+    page.clock.fast_forward(5000)
+    set_status(128, 240)
+    assert set_visibility(False) == "Day 128 · 06:12", "W2 后台切回时须保留 Day 与推算"
+    expect(clock, "W2 切回后更鲜的状态快照须重建校准").to_have_text("Day 128 · 06:14")
+    expect(note).to_contain_text("按 20 tick/s 推算")
+    page.clock.run_for(1000)
+    page.evaluate("window.pushWorld(0, 99, true, 'world', 3)")
+    expect(page.locator("#world_clock_mode")).to_have_text("实时校准")
+    expect(clock).to_have_text("Day 128 · 06:15")
+
+    set_status(130, 6000)
+    page.locator("#world_refresh").click()
+    expect(clock, "W2 SSE 中刷新状态须重建校准").to_have_text("Day 130 · 12:00")
+    expect(note).to_contain_text("按 20 tick/s 推算")
+    page.clock.run_for(5000)
+    expect(clock).to_have_text("Day 130 · 12:06")
+
+    held = []
+    route_pattern = re.compile(r"/world/status(?:\?|$)")
+    page.route(route_pattern, lambda route: held.append(route))
+    set_status(130, 6100)
+    with page.expect_request(route_pattern):
+        page.locator("#world_refresh").click()
+    page.wait_for_function("document.getElementById('world_refresh').disabled")
+    page.clock.run_for(1000)
+    page.evaluate("window.pushWorld(12000, 131, true)")
+    expect(clock).to_have_text("Day 131 · 18:00")
+    assert len(held) == 1, "须拦住一条尚未返回的世界状态请求"
+    scenario.route(held[0])
+    expect(page.locator("#world_refresh")).to_be_enabled()
+    expect(clock, "W2 较旧状态回包不能覆盖更新的推送").to_have_text("Day 131 · 18:00")
+
+
+def test_modern_freeze_is_read_only(scenario):
+    page = scenario.page
+    reason = "该世代已将 doDaylightCycle 更名为 minecraft:advance_time"
+    scenario.world_status = {"daylight": {**field(False), "name": "minecraft:advance_time", "boundary_confirmed": False},
+                             "disabled": {"freeze": {"on": reason, "off": reason}}}
+    scenario.open()
+    rendered = page.locator("#world_freeze")
+    expect(rendered, "C1 新版冻结规则只能标为只读观测").to_have_text("开 只读观测")
+    expect(rendered).not_to_contain_text("已回读")
+    note = page.locator("#world_daylight_note")
+    expect(note).to_contain_text("来源 minecraft:advance_time")
+    expect(note).to_contain_text("暂不支持")
+    for value in ("on", "off"):
+        button = scenario.action("freeze", value)
+        expect(button).to_be_disabled()
+        expect(button).to_have_attribute("title", reason)
+    assert not scenario.actions
+
+
+def test_direct_heartbeats_before_first_frame(scenario):
+    page = scenario.page
+    install_world_feed(page)
+    scenario.open()
+    page.wait_for_function("Boolean(window.worldFeed)")
+    badge = page.locator("#world_clock_mode")
+    for _ in range(2):
+        page.clock.run_for(15000)
+        expect(badge, "H1 直连收到心跳须继续等待首个业务帧").to_have_text("正在连接")
+        page.evaluate("window.pingWorld()")
+    page.evaluate("window.pushWorld(0, 128, true)")
+    expect(badge).to_have_text("实时校准")
+
+
+def test_bridge_waits_for_supported_frame(scenario):
+    page = scenario.page
+    start = datetime(2026, 12, 9, tzinfo=timezone.utc)
+    page.clock.install(time=start)
+    page.clock.pause_at(start + timedelta(seconds=1))
+    page.route("**/review-bridge", lambda route: route.fulfill(
+        content_type="text/html",
+        body=f'<iframe style="width:100%;height:800px" name="review_bridge" src="{PAGE_URL}"></iframe>',
+    ))
+    page.route("**/bridge-sdk.js", lambda route: route.fulfill(content_type="application/javascript", body="""
+      window.AstrBotPluginPage = {
+        ready: async () => {},
+        apiGet: async () => ({ok:false}),
+        subscribeSSE: async (_endpoint, handlers, params) => {
+          if(params.channel === 'world') window.worldHandlers = handlers;
+          handlers.onOpen();
+          return params.channel;
+        },
+        unsubscribeSSE: async () => {},
+      };
+    """))
+    page.goto(PAGE_URL.rsplit("/", 1)[0] + "/review-bridge")
+    frame = page.frame(name="review_bridge")
+    frame.locator('button.tab[data-page="server"]').click()
+    frame.get_by_role("tab", name="世界", exact=True).click()
+    frame.wait_for_function("Boolean(window.worldHandlers)")
+    badge = frame.locator("#world_clock_mode")
+    page.clock.run_for(15000)
+    frame.evaluate("window.worldHandlers.onMessage({eventType:'status', parsed:{ok:true}})")
+    expect(badge).to_have_text("正在连接")
+    page.clock.run_for(10000)
+    expect(badge, "H1 桥接没有对应通道首帧须退回轮询").to_have_text("轮询模式")
+
+
 CASES = {"settings": test_settings_and_empty, "weather": test_weather,
          "permission": test_permissions_remote_and_layout, "lifecycle": test_tab_memory_and_visibility,
          "gamerules": test_compact_settings_and_game_rules, "advanced_gamerules": test_advanced_game_rules,
-         "bridge_timeout": test_world_reads_do_not_retry_in_bridge, "clock": test_world_stream_clock}
+         "bridge_timeout": test_world_reads_do_not_retry_in_bridge, "clock": test_world_stream_clock,
+         "calibration": test_clock_reuses_fresh_calibration, "modern_freeze": test_modern_freeze_is_read_only,
+         "direct_heartbeat": test_direct_heartbeats_before_first_frame, "bridge_handshake": test_bridge_waits_for_supported_frame}
 
 
 def main():

@@ -136,7 +136,7 @@ class WorldCheck(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.audit.exists())
         code, result = await snapshot(plugin, username="other", query="details=1")
         self.assertEqual((code, result["authorized"], result["daytime"]["clock"]), (200, False, "07:00"))
-        self.assertEqual(self.sent(plugin), ["time query daytime", "gamerule doDaylightCycle"])
+        self.assertEqual(self.sent(plugin), ["time query daytime", "time query day", "gamerule doDaylightCycle"])
         self.assertIn("管理员权限", result["info"]["seed"]["note"])
 
     async def test_w8_remote_and_local_facts(self):
@@ -158,7 +158,7 @@ class WorldCheck(unittest.IsolatedAsyncioTestCase):
         plugin.remote = True
         with patch.object(world_admin, "_world_files", side_effect=AssertionError("remote disk access")):
             _, remote = await snapshot(plugin, query="details=1")
-        self.assertEqual(self.sent(plugin), ["time query daytime", "gamerule doDaylightCycle"],
+        self.assertEqual(self.sent(plugin), ["time query daytime", "time query day", "gamerule doDaylightCycle"],
                          "W8 异地不查种子或读取世界文件")
         self.assertTrue(remote["remote"])
         for key in ("seed", "size", "saved"):
@@ -353,9 +353,9 @@ class WorldCheck(unittest.IsolatedAsyncioTestCase):
 
         modern = WorldPlugin({"time query daytime": "The time is 6000"}, version="1.21.11")
         _, payload = await snapshot(modern)
-        self.assertIn("minecraft:advance_time", payload["daylight"]["note"], "R6 新版冻结时间必须提示改名")
+        self.assertIn("minecraft:advance_time", payload["disabled"]["freeze"]["on"], "R6 新版冻结时间必须提示改名")
         self.assertEqual(set(payload["disabled"]["freeze"]), {"on", "off"})
-        self.assertEqual(self.sent(modern), ["time query daytime"])
+        self.assertEqual(self.sent(modern), ["time query daytime", "time query day", "gamerule minecraft:advance_time"])
 
         blocked = WorldPlugin({"weather rain": "Set the weather to rain"})
         blocked.block.add("weather rain")

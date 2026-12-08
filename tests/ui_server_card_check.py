@@ -753,8 +753,8 @@ def check_console_chat_streams(page):
         frame(6, "status", "ignored", [])
         page.clock.run_for(8000)
         expect(console_badge).to_have_text("正在连接")
-    page.clock.run_for(1000)
-    expect(console_badge, "旧服务器只发送 status 时，终端须结束握手等待并降级").to_have_text("轮询模式")
+    page.clock.run_for(17000)
+    expect(console_badge, "直连在 25 秒无字节时结束等待并降级").to_have_text("轮询模式")
     print("[PASS] 终端和聊天真实浏览器推送、断流游标续传、切页退订、截断提示及增量轮询兜底")
 
 

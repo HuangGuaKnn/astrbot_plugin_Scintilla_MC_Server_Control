@@ -283,7 +283,8 @@ class WebConsoleCheck(unittest.IsolatedAsyncioTestCase):
                             {"proof": "cookie", "fetch_site": "same-site"}):
                 with self.subTest(endpoint=endpoint, options=options):
                     status, result = await call(plugin, endpoint, "list", **options)
-                    self.assertEqual(status, 403, "T9 每条控制台路由均拒绝非管理员或无效令牌")
+                    expected = 401 if options.get("proof") == "forged" else 403
+                    self.assertEqual(status, expected, "T9 每条控制台路由均拒绝非管理员或无效令牌")
                     self.assertIs(result["authorized"], False)
         self.assertEqual(plugin.events, [], "T9 权限拒绝不得触发 RCON")
         self.assertFalse(self.audit.exists(), "T9 权限拒绝不得把来路不明的输入记成管理员操作")

@@ -11,10 +11,10 @@ def mutation_cases():
     runtime_ui = (*python, "tests/ui_fp_notice_check.py")
     world_ui = (*python, "tests/ui_world_check.py")
     rcon, admin, page = "core/rcon.py", "core/world_admin.py", "pages/mc_control/index.html"
-    read_row = "        return await _read_game_rule(plugin, key, rule, caps, rcon, sample=True)"
+    read_row = "        return await _read_game_rule(plugin, key, rule, caps, sample=True)"
     command_locked = "return await self._command_locked(command, timeout, sample=sample, target_is_current=target_is_current)"
-    read_budget = ("                data, rcon = await asyncio.wait_for(\n"
-                   "                    _sample_game_rule(plugin, key, rule, caps, rcon), timeout=deadline - loop.time(),\n"
+    read_budget = ("                data, _ = await asyncio.wait_for(\n"
+                   "                    _sample_game_rule(plugin, key, rule, caps), timeout=remain,\n"
                    "                )")
 
     def wire(key, label, before, after, test, marker):

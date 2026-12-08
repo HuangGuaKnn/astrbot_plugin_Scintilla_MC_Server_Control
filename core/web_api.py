@@ -119,6 +119,23 @@ PLUGIN_INFO = {
 }
 
 
+def _parse_authorization(web_request) -> tuple[str, str]:
+    scheme, _, credentials = web_request.headers.get("Authorization", "").strip().partition(" ")
+    return scheme.lower(), credentials.strip()
+
+
+def _same_origin_dashboard_request(web_request) -> bool:
+    return web_request.headers.get("Sec-Fetch-Site") not in {"cross-site", "same-site"}
+
+
+class _DashboardSessionError(Exception):
+    """插件层收到的会话无法通过 JWT 校验。"""
+
+
+def _dashboard_session_unauthorized():
+    return json_response({"ok": False, "authorized": False, "error": "请登录 AstrBot 管理面板"}, status_code=401)
+
+
 class McControlWebApi:
     """WebUI 后端：状态开关、知识库管理、基础设置。"""
 
@@ -180,7 +197,10 @@ class McControlWebApi:
             # AstrBot 停用时可能保留注册项，旧实例必须自己拒绝迟到请求。
             if getattr(self.plugin, "_terminated", False):
                 return json_response({"ok": False, "error": "插件已停用或正在重载"}, status_code=503)
-            return await handler(*args, **kwargs)
+            try:
+                return await handler(*args, **kwargs)
+            except _DashboardSessionError:
+                return _dashboard_session_unauthorized()
 
         return guarded
 
@@ -1418,6 +1438,7 @@ class McControlWebApi:
     # ================= 玩家管理 =================
 
     def _player_admin_username(self) -> str:
+        """管理请求用 Dashboard Bearer 或 cookie，长连接的无 cookie 入口专供原生桌面会话。"""
         # AstrBot 仅用一个 dashboard.username 签发密码/桌面会话。
         # 扩展 API 还允许带 plugin scope 的密钥，它们没有管理权限。
         try:
@@ -1433,15 +1454,17 @@ class McControlWebApi:
             # 密钥签名的资源令牌，因此需要额外区分仪表盘会话和资源令牌。
             import jwt
 
-            authorization = request.headers.get("Authorization", "").strip()
-            token = authorization.removeprefix("Bearer ").strip() if authorization.startswith("Bearer ") else ""
+            scheme, credentials = _parse_authorization(request)
+            token = credentials if scheme == "bearer" else ""
             token = token or request.cookies.get("astrbot_dashboard_jwt", "")
+            if not token:
+                return ""
             try:
                 claims = jwt.decode(
-                    token, dashboard["jwt_secret"], algorithms=["HS256"], options={"require": ["exp"]},
+                    token, dashboard.get("jwt_secret"), algorithms=["HS256"], options={"require": ["exp"]},
                 )
-            except jwt.InvalidTokenError:
-                return ""
+            except (jwt.PyJWTError, TypeError, ValueError, OverflowError):
+                raise _DashboardSessionError from None
             if claims.get("token_type") is None and claims.get("username") == username:
                 return username
         except (AttributeError, KeyError, RuntimeError, TypeError, ValueError):
@@ -1670,7 +1693,7 @@ class McControlWebApi:
 
     def _console_admin_username(self) -> str:
         actor = self._player_admin_username()
-        if actor and request.headers.get("Sec-Fetch-Site") not in {"cross-site", "same-site"}:
+        if actor and _same_origin_dashboard_request(request):
             return actor
         return ""
 
@@ -1751,6 +1774,7 @@ class McControlWebApi:
         return json_response(latest if latest is not None else await self._sample_server_status())
 
     def _monitor_session_expiry(self) -> float | None:
+        """推送以 cookie 为主，长连接的 Bearer 兼容无 cookie 的原生桌面会话。"""
         import jwt
 
         try:
@@ -1758,14 +1782,15 @@ class McControlWebApi:
             username = request.username
             secret = dashboard["jwt_secret"]
             cookie = request.cookies.get("astrbot_dashboard_jwt", "")
-            scheme, _, credentials = request.headers.get("Authorization", "").strip().partition(" ")
+            scheme, credentials = _parse_authorization(request)
         except (AttributeError, KeyError, RuntimeError, TypeError):
             return None
-        if not isinstance(username, str) or not username or username != dashboard.get("username"):
+        if (not isinstance(username, str) or not username or username.startswith("api_key:")
+                or username != dashboard.get("username")):
             return None
 
         # 桌面宿主通过原生会话引导签发 Dashboard Bearer，WebView 可以没有会话 cookie。
-        bearer = credentials.strip() if scheme.lower() == "bearer" else ""
+        bearer = credentials if scheme == "bearer" else ""
         for token, via_bearer in ((cookie, False), (bearer, True)):
             if not token:
                 continue
@@ -1776,23 +1801,20 @@ class McControlWebApi:
                 if via_bearer and claims.get("auth_source") != "desktop":
                     continue
                 return float(claims["exp"])
-            except (jwt.InvalidTokenError, TypeError, ValueError, OverflowError):
+            except (jwt.PyJWTError, TypeError, ValueError, OverflowError):
                 continue
         return None
 
     async def get_server_stream(self):
         """用 Dashboard cookie 或原生桌面会话生成只读事件流。"""
         expires_at = self._monitor_session_expiry()
-        if expires_at is None:
-            return json_response({"ok": False, "error": "请登录 AstrBot 管理面板"}, status_code=401)
+        if expires_at is None or not _same_origin_dashboard_request(request):
+            return _dashboard_session_unauthorized()
 
         channel = request.query.get("channel", "")
         cursor = request.query.get("cursor", "")
         if channel not in ("", "metrics", "world", "console_log", "chat") or len(cursor) > 256:
             return json_response({"ok": False, "error": "无效的推送通道或游标"}, status_code=400)
-        if channel in ("console_log", "chat") and not self._console_admin_username():
-            return self._player_admin_forbidden()
-
         stream = getattr(self.plugin, "_monitor_stream", None)
         if stream is None:
             stream = self.plugin._monitor_stream = MonitorStream(self._sample_stream_status, self._target_generation)

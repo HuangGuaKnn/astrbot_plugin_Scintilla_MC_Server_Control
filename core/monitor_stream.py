@@ -14,6 +14,12 @@ _MSPT_WINDOWS = {"/mspt": "1 分钟均值", "/tick query": "约 5 秒样本", "/
 _PING = object()
 
 
+def sampling_delay(interval, failures, elapsed):
+    if failures:
+        return min(30.0, interval * 2 ** min(failures, 4))
+    return max(0, interval - elapsed)
+
+
 async def stream_updates(queue, expires_at):
     """在数据之外独立发心跳，并按原会话到期时间关闭。"""
     ping_at = time.monotonic() + HEARTBEAT_INTERVAL
@@ -91,6 +97,7 @@ class MonitorStream:
 
     async def _run(self):
         loop = asyncio.get_running_loop()
+        failures = 0
         try:
             while self._subscribers and not self._closed:
                 started = loop.time()
@@ -98,14 +105,16 @@ class MonitorStream:
                 if generation != self._sample_generation:
                     self._latest = self._last_success = None
                     self._sample_generation = generation
+                    failures = 0
                 try:
                     status = await self._sample()
                 except Exception:
-                    logger.exception("监控采样异常")
+                    if failures == 0:
+                        logger.exception("监控采样异常")
                     status = {"ok": False, "error": "监控采样失败"}
                 if generation == self._generation() and self._subscribers and not self._closed:
-                    self._publish(status)
-                await asyncio.sleep(max(0, SAMPLE_INTERVAL - (loop.time() - started)))
+                    failures = 0 if self._publish(status) else failures + 1
+                await asyncio.sleep(sampling_delay(SAMPLE_INTERVAL, failures, loop.time() - started))
         finally:
             self._task = None
             self._start()
@@ -113,7 +122,8 @@ class MonitorStream:
     def _publish(self, status):
         values = _metrics(status)
         measured = any(values[key] is not None for key in ("online", "tps_1m", "mspt"))
-        if status.get("ok") is True and measured:
+        success = status.get("ok") is True and measured
+        if success:
             payload = {**status, **values, "stale": False, "sampled_at": time.time()}
             self._last_success = payload
         elif self._last_success is not None:
@@ -123,6 +133,7 @@ class MonitorStream:
         self._latest = payload
         for queue in self._subscribers:
             self._offer(queue, (self._sample_generation, payload))
+        return success
 
     async def events(self, expires_at, *, event_name="status"):
         if self._closed or time.time() >= expires_at:

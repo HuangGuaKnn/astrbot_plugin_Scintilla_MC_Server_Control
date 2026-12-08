@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 from astrbot.api import logger
 
-from .monitor_stream import _PING, event_frame, stream_updates
+from .monitor_stream import _PING, event_frame, sampling_delay, stream_updates
 
 
 @dataclass(eq=False)
@@ -49,10 +49,15 @@ class ReadStream:
 
     async def _run(self):
         loop = asyncio.get_running_loop()
+        failures = 0
+        sample_generation = None
         try:
             while (self._listeners or self._consumers) and not self._closed:
                 started = loop.time()
                 generation = self._generation()
+                if generation != sample_generation:
+                    sample_generation = generation
+                    failures = 0
                 ready = defaultdict(list)
                 for listener in self._listeners:
                     if not listener.pending:
@@ -60,28 +65,35 @@ class ReadStream:
                 if self._consumers:
                     ready.setdefault("", [])
                 if ready:
-                    await self._read(ready, generation)
-                await asyncio.sleep(max(0, self._interval - (loop.time() - started)))
+                    success = await self._read(ready, generation, log_error=failures == 0)
+                    if success is not None:
+                        failures = 0 if success else failures + 1
+                await asyncio.sleep(sampling_delay(self._interval, failures, loop.time() - started))
         finally:
             self._task = None
             self._start()
 
-    async def _read(self, ready, generation):
+    async def _read(self, ready, generation, *, log_error):
         try:
             results = await self._sample(tuple(ready))
         except Exception:
-            logger.exception("只读推送采样失败：%s", self.name)
+            if log_error:
+                logger.exception("只读推送采样失败：%s", self.name)
             results = {cursor: {"ok": False, "cursor": cursor, "error": "采样暂不可用"} for cursor in ready}
         if self._closed or generation != self._generation():
             return
         if "" in results:
             self._latest = generation, results[""]
+        success = False
         for cursor, listeners in ready.items():
             payload = results[cursor]
+            if payload.get("ok") is not False and payload.get("sampled_at", True) is not None:
+                success = True
             for listener in listeners:
                 if listener in self._listeners and payload != listener.last:
                     listener.pending = True
                     listener.queue.put_nowait((generation, payload))
+        return success
 
     async def events(self, expires_at, cursor=""):
         if self._closed or time.time() >= expires_at:

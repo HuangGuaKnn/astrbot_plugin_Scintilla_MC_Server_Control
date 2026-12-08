@@ -235,23 +235,25 @@ async def _read_game_rule(plugin, key: str, rule: _GameRule, caps, rcon=None, *,
     return {**data, "name": name}, link or rcon
 
 
-async def _sample_game_rule(plugin, key, rule, caps, rcon):
+async def _sample_game_rule(plugin, key, rule, caps):
     async with _lock(plugin):
-        return await _read_game_rule(plugin, key, rule, caps, rcon, sample=True)
+        return await _read_game_rule(plugin, key, rule, caps, sample=True)
 
 
 async def game_rules(plugin, *, admin: bool, group: str = "common") -> dict:
     caps = plugin._resolve_version_info()
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _GAME_RULE_READ_TIMEOUT
-    rcon = None
     timed_out = False
     rules = []
     for key, rule in _GAME_RULE_GROUPS[group].items():
+        remain = deadline - loop.time()
+        if remain <= 0:
+            timed_out = True
         if not timed_out:
             try:
-                data, rcon = await asyncio.wait_for(
-                    _sample_game_rule(plugin, key, rule, caps, rcon), timeout=deadline - loop.time(),
+                data, _ = await asyncio.wait_for(
+                    _sample_game_rule(plugin, key, rule, caps), timeout=remain,
                 )
             except asyncio.TimeoutError:
                 timed_out = True
@@ -400,14 +402,20 @@ async def snapshot(plugin, *, admin: bool, details: bool = False) -> dict:
         remote = plugin.is_remote_mode()
         daytime, rcon = await _read(plugin, TIME_QUERY, sample=True)
         daytime_sampled_at = time.time() if daytime["state"] == server_card.STATE_OK else None
+        day = None
+        if daytime_sampled_at is not None:
+            day_status, _ = await _read(plugin, DAY_QUERY, rcon)
+            day = day_status["value"]
         freeze_reason = _unsupported_reason(caps, "freeze", "on")
         if freeze_reason:
-            daylight = _status(server_card.STATE_UNSUPPORTED, freeze_reason)
+            daylight, daylight_rcon = await _read_game_rule(
+                plugin, "doDaylightCycle", _DAYLIGHT_RULE, caps, rcon, sample=True,
+            )
         else:
             daylight, daylight_rcon = await _read(plugin, DAYLIGHT_QUERY, rcon, sample=True)
-            rcon = daylight_rcon if daylight_rcon is not None else rcon
-            if rcon is not None:
-                _remember_daylight(_world_clock_cache(plugin, rcon), daylight)
+        rcon = daylight_rcon if daylight_rcon is not None else rcon
+        if rcon is not None:
+            _remember_daylight(_world_clock_cache(plugin, rcon), daylight)
         recent = dict(_recent(plugin, rcon)) if rcon is not None else {}
         if daytime["state"] == server_card.STATE_OK:
             daytime["clock"] = daytime_clock(daytime["value"])
@@ -417,12 +425,12 @@ async def snapshot(plugin, *, admin: bool, details: bool = False) -> dict:
             probe = {"time": daytime, "freeze": daylight}.get(action)
             for value in _ACTIONS[action][1]:
                 reason = _unsupported_reason(caps, action, value)
-                if probe is not None and probe["state"] == server_card.STATE_UNSUPPORTED:
+                if not reason and probe is not None and probe["state"] == server_card.STATE_UNSUPPORTED:
                     reason = probe["note"]
                 if reason:
                     reasons[value] = reason
             disabled[action] = reasons
-        result = {"ok": True, "authorized": admin, "remote": remote, "daytime": daytime,
+        result = {"ok": True, "authorized": admin, "remote": remote, "daytime": daytime, "day": day,
                   "daytime_sampled_at": daytime_sampled_at, "daylight": daylight, "recent": recent, "disabled": disabled}
         if remote:
             return {**result, "info": _remote_info()}

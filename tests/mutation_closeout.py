@@ -39,7 +39,7 @@ def mutation_cases():
         Case("F1", "玩家确认不送回预览令牌", page, "      preview_token: selection.token,\n", "",
              (*player, "P10"), "F1 玩家确认必须带回预览令牌", (*player, "P10")),
         regression("F2", "规则读取恢复无限整组等待", "core/world_admin.py",
-                   "timeout=deadline - loop.time()", "timeout=None",
+                   "timeout=remain", "timeout=None",
                    "test_rule_group_deadline_releases_world_lock_and_marks_unread_rules",
                    "F2 规则组必须在总预算内结束"),
         regression("F2", "取消认证时遗留 socket", rcon,
