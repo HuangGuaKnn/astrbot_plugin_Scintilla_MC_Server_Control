@@ -24,6 +24,8 @@ from . import player_admin, server_card, web_console, world_admin
 from .knowledge_base import knowledge_length_error, normalize_status
 from .log_watcher import run_blocking
 from .monitor_stream import MonitorStream
+from .read_stream import ReadStream
+from . import stream_feeds
 from .strict_bool import parse_bool, strict_bool
 from .rcon import IDLE_PROBE, RconError, STALE_TARGET_NOTE
 from .server_dir_check import format_check, inspect_server_dir
@@ -1404,6 +1406,8 @@ class McControlWebApi:
     async def get_chat_events(self):
         if not self._console_admin_username():
             return self._player_admin_forbidden()
+        if request.query.get("incremental") == "1":
+            return self._console_response(await stream_feeds.chat_delta(self.plugin, request.query.get("cursor", "")))
         chat = getattr(self.plugin, "_recent_chat_events", None)
         if chat is not None:
             return self._console_response({"ok": True, "events": list(chat)})
@@ -1712,7 +1716,8 @@ class McControlWebApi:
     async def console_log(self):
         if not self._console_admin_username():
             return self._player_admin_forbidden()
-        result = await web_console.log_tail(self.plugin, request.query.get("cursor", ""))
+        read = web_console.log_delta if request.query.get("incremental") == "1" else web_console.log_tail
+        result = await read(self.plugin, request.query.get("cursor", ""))
         return self._console_response(result)
 
     async def get_console_log_setting(self):
@@ -1745,28 +1750,62 @@ class McControlWebApi:
         latest = stream.latest() if stream is not None else None
         return json_response(latest if latest is not None else await self._sample_server_status())
 
-    async def get_server_stream(self):
-        """只用 Dashboard 会话 cookie 鉴权，生成只读事件流。"""
+    def _monitor_session_expiry(self) -> float | None:
         import jwt
 
         try:
             dashboard = self.plugin.context.get_config()["dashboard"]
-            token = request.cookies.get("astrbot_dashboard_jwt", "")
-            claims = jwt.decode(token, dashboard["jwt_secret"], algorithms=["HS256"],
-                                options={"require": ["exp", "username"]})
-            username = claims["username"]
-            if (claims.get("token_type") is not None or not isinstance(username, str)
-                    or not username or username != dashboard.get("username") or username != request.username):
-                raise jwt.InvalidTokenError
-            expires_at = float(claims["exp"])
-        except (jwt.InvalidTokenError, AttributeError, KeyError, RuntimeError, TypeError, ValueError, OverflowError):
+            username = request.username
+            secret = dashboard["jwt_secret"]
+            cookie = request.cookies.get("astrbot_dashboard_jwt", "")
+            scheme, _, credentials = request.headers.get("Authorization", "").strip().partition(" ")
+        except (AttributeError, KeyError, RuntimeError, TypeError):
+            return None
+        if not isinstance(username, str) or not username or username != dashboard.get("username"):
+            return None
+
+        # 桌面宿主通过原生会话引导签发 Dashboard Bearer，WebView 可以没有会话 cookie。
+        bearer = credentials.strip() if scheme.lower() == "bearer" else ""
+        for token, via_bearer in ((cookie, False), (bearer, True)):
+            if not token:
+                continue
+            try:
+                claims = jwt.decode(token, secret, algorithms=["HS256"], options={"require": ["exp", "username"]})
+                if "token_type" in claims or claims["username"] != username:
+                    continue
+                if via_bearer and claims.get("auth_source") != "desktop":
+                    continue
+                return float(claims["exp"])
+            except (jwt.InvalidTokenError, TypeError, ValueError, OverflowError):
+                continue
+        return None
+
+    async def get_server_stream(self):
+        """用 Dashboard cookie 或原生桌面会话生成只读事件流。"""
+        expires_at = self._monitor_session_expiry()
+        if expires_at is None:
             return json_response({"ok": False, "error": "请登录 AstrBot 管理面板"}, status_code=401)
+
+        channel = request.query.get("channel", "")
+        cursor = request.query.get("cursor", "")
+        if channel not in ("", "metrics", "world", "console_log", "chat") or len(cursor) > 256:
+            return json_response({"ok": False, "error": "无效的推送通道或游标"}, status_code=400)
+        if channel in ("console_log", "chat") and not self._console_admin_username():
+            return self._player_admin_forbidden()
 
         stream = getattr(self.plugin, "_monitor_stream", None)
         if stream is None:
             stream = self.plugin._monitor_stream = MonitorStream(self._sample_stream_status, self._target_generation)
+            stream.channels.update({
+                "world": ReadStream("world", 6.0, self._read_stream_world, self._target_generation),
+                "console_log": ReadStream("console_log", 0.5, self._read_stream_console, self._target_generation),
+                "chat": ReadStream("chat", 1.0, self._read_stream_chat, self._target_generation),
+            })
         headers = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no", "Connection": "keep-alive"}
-        events = stream.events(expires_at)
+        if channel in stream.channels:
+            events = stream.channels[channel].events(expires_at, cursor if channel != "world" else "")
+        else:
+            events = self._metric_stream_events(stream, expires_at, channel or "status")
         try:
             from astrbot.api.web import stream_response
         except ImportError:
@@ -1775,6 +1814,44 @@ class McControlWebApi:
 
             return StreamingResponse(events, media_type="text/event-stream", headers=headers)
         return stream_response(events, content_type="text/event-stream", headers=headers)
+
+    async def _read_stream_world(self, cursors):
+        payload = await world_admin.sample_world(self.plugin)
+        return {cursor: payload for cursor in cursors}
+
+    async def _read_stream_console(self, cursors):
+        return await web_console.log_delta_batch(self.plugin, cursors)
+
+    async def _read_stream_chat(self, cursors):
+        return {cursor: await stream_feeds.chat_delta(self.plugin, cursor) for cursor in cursors}
+
+    async def _metric_stream_events(self, stream, expires_at, event_name):
+        # 监控页也显示游戏内时间，使用同一份 6 秒校准，不在指标循环发时间探针。
+        world = stream.channels["world"]
+        world.retain()
+        events = stream.events(expires_at, event_name=event_name)
+        try:
+            async for frame in events:
+                yield frame
+        finally:
+            try:
+                await events.aclose()
+            finally:
+                await world.release()
+
+    def _stream_daytime_field(self):
+        stream = getattr(self.plugin, "_monitor_stream", None)
+        clock = stream.channels["world"].latest() if stream is not None else None
+        read = clock.get("daytime_status") if clock else None
+        if read is None:
+            return None
+        ticks = read["value"]
+        shown = server_card.daytime_clock(ticks) if ticks is not None else "—"
+        extra = {"ticks": ticks, "boundary_confirmed": read.get("boundary_confirmed")}
+        note = read["note"] if ticks is None else f"{ticks} tick（6 秒校准）"
+        if ticks is not None and extra["boundary_confirmed"] is False:
+            note += " · 响应边界未确认"
+        return server_card._field("daytime", read["state"], shown, note=note, raw=read["raw"], extra=extra)
 
     async def _sample_stream_status(self):
         return await self._sample_server_status(probe_version=False)
@@ -1823,7 +1900,10 @@ class McControlWebApi:
             }
 
         try:
-            card = await server_card.sample_with(rcon, plugin)
+            if probe_version:
+                card = await server_card.sample_with(rcon, plugin)
+            else:
+                card = await server_card.sample_with(rcon, plugin, daytime=self._stream_daytime_field())
             info["card"] = card
             fields = {f["key"]: f for f in card.get("fields", [])}
 

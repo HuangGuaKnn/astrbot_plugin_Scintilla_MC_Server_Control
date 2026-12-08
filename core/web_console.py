@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import json
 import os
 import re
 import stat
@@ -43,6 +44,10 @@ _LOG_LINES = 100
 _LOG_BYTES = 128 * 1024
 _ANCHOR_BYTES = 64
 _CURSOR_RE = re.compile(r"([0-9a-f]{32})\.([0-9]{1,20})\.([0-9a-f]{32})")
+_STREAM_LOG_LINES = 200
+_STREAM_LOG_BYTES = 64 * 1024
+# 为事件名、状态字段和游标保留空间，转义后的整帧也受字节上限约束。
+_STREAM_LOG_ENVELOPE = 1024
 
 _DIAGNOSTICS = frozenset({
     ("list",), ("tps",), ("mspt",), ("seed",), ("version",), ("plugins",),
@@ -411,17 +416,28 @@ def _anchor(stream, offset: int) -> str:
     return hashlib.blake2s(stream.read(size), digest_size=16).hexdigest()
 
 
+def _log_identity(path: Path, metadata) -> str:
+    return hashlib.blake2s(
+        f"{path}:{metadata.st_dev}:{metadata.st_ino}".encode("utf-8"), digest_size=16,
+    ).hexdigest()
+
+
+def _log_file(watcher: LogWatcher) -> Path | None:
+    path = watcher.log_path.resolve()
+    root = watcher.log_path.parent.parent.resolve()
+    if path.is_relative_to(root) and stat.S_ISREG(path.stat().st_mode):
+        return path
+    return None
+
+
 def _read_tail(watcher: LogWatcher, cursor: str) -> dict:
     try:
-        path = watcher.log_path.resolve()
-        root = watcher.log_path.parent.parent.resolve()
-        if not path.is_relative_to(root) or not stat.S_ISREG(path.stat().st_mode):
+        path = _log_file(watcher)
+        if path is None:
             return _log_result(server_card.STATE_UNREACHABLE, "日志来源不是服务端目录内的普通文件。", [], cursor)
         with path.open("rb") as stream:
             metadata = os.fstat(stream.fileno())
-            identity = hashlib.blake2s(
-                f"{path}:{metadata.st_dev}:{metadata.st_ino}".encode("utf-8"), digest_size=16,
-            ).hexdigest()
+            identity = _log_identity(path, metadata)
             size = metadata.st_size
             old = _CURSOR_RE.fullmatch(cursor)
             rotated = False
@@ -449,6 +465,15 @@ def _read_tail(watcher: LogWatcher, cursor: str) -> dict:
     return _log_result(server_card.STATE_OK, "", lines, next_cursor)
 
 
+def _log_snapshot_reader(plugin, root: str) -> LogWatcher:
+    # 独立读取沿用监听器已识别的编码，保持它自己的读取位置不变。
+    watcher = LogWatcher(root, on_event=None)
+    live = getattr(plugin, "_watcher", None)
+    if live is not None and live.log_path == watcher.log_path:
+        watcher._enc = live._enc
+    return watcher
+
+
 async def log_tail(plugin, cursor: str = "") -> dict:
     current_mode = mode(plugin)
     root = str(plugin._cfg("server_dir", "") or "").strip()
@@ -457,12 +482,122 @@ async def log_tail(plugin, cursor: str = "") -> dict:
     if strict_bool(plugin._cfg("remote_rcon_mode", False), False, key="remote_rcon_mode") or not root:
         result = _log_result(server_card.STATE_UNSUPPORTED, "没有可读取的本地服务端日志来源。", [], "")
     else:
-        # 只用现成的路径和编码处理，在独立快照上读取，不改变事件监听器位置或启动转发。
-        watcher = LogWatcher(root, on_event=None)
-        live = getattr(plugin, "_watcher", None)
-        if live is not None and live.log_path == watcher.log_path:
-            watcher._enc = live._enc
+        watcher = _log_snapshot_reader(plugin, root)
         read, result = await run_blocking(_read_tail, watcher, cursor, timeout=3, what="终端日志尾")
         if not read:
             result = _log_result(server_card.STATE_UNREACHABLE, "日志读取暂不可用。", [], cursor)
     return {**result, "mode": current_mode}
+
+
+def _fit_log_lines(watcher: LogWatcher, sample: bytes, *, newest_first: bool) -> tuple[list[str], int, bool]:
+    """返回可装入一帧的完整行、消耗的原始字节数以及是否超限。"""
+    raw_lines = sample.split(b"\n")[:-1]
+    decoded = watcher._decode_chunk(sample).split("\n")[:-1]
+    indexed = zip(raw_lines, decoded)
+    if newest_first:
+        indexed = reversed(list(indexed))
+    lines, consumed, used = [], 0, 0
+    truncated = False
+    budget = _STREAM_LOG_BYTES - _STREAM_LOG_ENVELOPE
+    for raw, line in indexed:
+        line = line.removesuffix("\r")
+        # 把字符串 JSON 转义和列表分隔符都计入预算。
+        size = len(json.dumps(line, ensure_ascii=False).encode("utf-8")) + 2
+        if len(lines) >= _STREAM_LOG_LINES:
+            truncated = True
+            break
+        if size > budget:
+            consumed += len(raw) + 1
+            truncated = True
+            continue
+        if used + size > budget:
+            truncated = True
+            break
+        lines.append(line)
+        used += size
+        consumed += len(raw) + 1
+    if newest_first:
+        lines.reverse()
+    return lines, consumed, truncated
+
+
+def _read_log_delta(watcher: LogWatcher, stream, identity: str, size: int, cursor: str) -> dict:
+    previous = _CURSOR_RE.fullmatch(cursor)
+    last = int(previous[2]) if previous else 0
+    continuing = bool(previous and previous[1] == identity and last <= size and previous[3] == _anchor(stream, last))
+    reset = bool(cursor and not continuing)
+    if continuing:
+        start = last
+    else:
+        start = max(0, size - _STREAM_LOG_BYTES)
+    truncated = reset or (not continuing and start > 0)
+
+    # 非换行边界来自尾部快照切片，或上一批已经跳过的超长行。继续跳到换行。
+    aligned = True
+    if start:
+        stream.seek(start - 1)
+        aligned = stream.read(1) == b"\n"
+    stream.seek(start)
+    sample = stream.read(min(size - start, _STREAM_LOG_BYTES + 1))
+    if not aligned:
+        discarded, separator, sample = sample.partition(b"\n")
+        start += len(discarded) + len(separator)
+        truncated = True
+
+    complete = sample[:sample.rfind(b"\n") + 1]
+    lines, consumed, limited = _fit_log_lines(watcher, complete, newest_first=not continuing)
+    if continuing and not complete and len(sample) > _STREAM_LOG_BYTES:
+        # 单行在任何帧中都装不下。先跨过当前读块，下次继续找结束换行。
+        endpoint = start + len(sample)
+        truncated = True
+    else:
+        endpoint = start + (consumed if continuing else len(complete))
+        truncated |= limited or start + len(sample) < size
+    progress = f"{identity}.{endpoint}.{_anchor(stream, endpoint)}"
+    note = "日志已轮转，已切换到当前文件。" if reset else ""
+    if not lines and not continuing and not note:
+        note = "当前日志没有可显示的完整行。"
+    state = server_card.STATE_UNRECOGNIZED if reset or (not lines and not continuing) else server_card.STATE_OK
+    return {**_log_result(state, note, lines, progress), "truncated": truncated, "reset": reset}
+
+
+def _unavailable_logs(cursors, state: str, note: str) -> dict[str, dict]:
+    return {cursor: {
+        **_log_result(state, note, [], cursor if _CURSOR_RE.fullmatch(cursor) else ""),
+        "truncated": False, "reset": False,
+    } for cursor in cursors}
+
+
+def _read_log_deltas(watcher: LogWatcher, cursors) -> dict[str, dict]:
+    try:
+        path = _log_file(watcher)
+        if path is None:
+            return _unavailable_logs(cursors, server_card.STATE_UNREACHABLE, "日志来源不是服务端目录内的普通文件。")
+        with path.open("rb") as stream:
+            metadata = os.fstat(stream.fileno())
+            identity = _log_identity(path, metadata)
+            return {cursor: _read_log_delta(watcher, stream, identity, metadata.st_size, cursor) for cursor in cursors}
+    except FileNotFoundError:
+        return _unavailable_logs(cursors, server_card.STATE_UNREACHABLE, "找不到 logs/latest.log，可能正在轮转。")
+    except (OSError, RuntimeError, ValueError):
+        return _unavailable_logs(cursors, server_card.STATE_UNREACHABLE, "无法读取 logs/latest.log。")
+
+
+async def log_delta_batch(plugin, cursors) -> dict[str, dict]:
+    cursors = tuple(dict.fromkeys(cursors))
+    if not cursors:
+        return {}
+    current_mode = mode(plugin)
+    root = str(plugin._cfg("server_dir", "") or "").strip()
+    if strict_bool(plugin._cfg("remote_rcon_mode", False), False, key="remote_rcon_mode") or not root:
+        results = _unavailable_logs(cursors, server_card.STATE_UNSUPPORTED, "没有可读取的本地服务端日志来源。")
+    else:
+        watcher = _log_snapshot_reader(plugin, root)
+        read, results = await run_blocking(_read_log_deltas, watcher, cursors, timeout=3, what="终端日志增量")
+        if not read:
+            results = _unavailable_logs(cursors, server_card.STATE_UNREACHABLE, "日志读取暂不可用。")
+    return {cursor: {**result, "mode": current_mode, "incremental": True} for cursor, result in results.items()}
+
+
+async def log_delta(plugin, cursor: str = "") -> dict:
+    return (await log_delta_batch(plugin, (cursor,)))[cursor]

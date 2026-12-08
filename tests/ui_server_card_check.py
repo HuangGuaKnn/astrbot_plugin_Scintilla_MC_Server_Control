@@ -22,7 +22,7 @@ import sys
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from html import escape
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qsl, urljoin, urlsplit
 
 import ui_theme_check as F
 from _paths import UI_LAUNCH_KWARGS
@@ -419,9 +419,9 @@ def check_monitor_stream(page):
     def assert_requests_safe():
         for request in page.evaluate("window.streamRequests"):
             url = urlsplit(request["url"])
-            assert not url.query and not url.fragment, "S9 推送 URL 必须没有查询参数"
+            assert url.query == "channel=metrics" and not url.fragment, "S9 推送 URL 只允许指标通道参数"
             assert request["credentials"] == "same-origin" and request["authorization"] is None, \
-                "S9 直连推送只使用同源 cookie"
+                "S9 直连推送无桌面会话时只使用同源 cookie"
 
     assert_requests_safe()
     expect(page.locator("#sv_status .sc-head")).to_contain_text("空服")
@@ -503,6 +503,52 @@ def check_monitor_stream(page):
     print("[PASS] 监控推送按帧更新，401 与连续断连自动回退，恢复时停止状态轮询，URL 无 token")
 
 
+def check_monitor_desktop_auth(page):
+    token = "fixture-desktop-dashboard-session"
+    received = []
+    outcome = "accepted"
+    sample = payload_for({**CARD_OK, "overall_label": "桌面推送样本"})
+
+    def route(request):
+        endpoint = split_url(request)
+        if endpoint not in ("server/stream", "server/stream-redirected"):
+            return F.route(request)
+        http = request.request
+        authorization = http.header_value("authorization")
+        received.append((endpoint, urlsplit(http.url).query, http.header_value("cookie"),
+                         http.header_value("referer"), authorization))
+        if endpoint == "server/stream" and authorization == f"Bearer {token}":
+            if outcome == "accepted":
+                return request.fulfill(status=200, content_type="text/event-stream",
+                                       body=f"event: status\ndata: {json.dumps(sample)}\n\n")
+            if outcome == "redirected":
+                return request.fulfill(status=302, headers={"Location": http.url.split("?", 1)[0] + "-redirected"})
+        return request.fulfill(status=401, content_type="application/json", body='{"ok":false}')
+
+    page.route(F.API_GLOB, route)
+    page.add_init_script(f'localStorage.setItem("token", {json.dumps(token)});')
+    start = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    page.clock.install(time=start)
+    page.clock.pause_at(start + timedelta(seconds=1))
+    page_url = F.PAGE_URL + "?asset_token=fixture-irrelevant-page-token"
+    expected = [("server/stream", "channel=metrics", None, None, None),
+                ("server/stream", "channel=metrics", None, None, f"Bearer {token}")]
+
+    page.goto(page_url)
+    page.locator('button.tab[data-page="server"]').click()
+    expect(page.locator("#sv_status .sc-head"), "S10 首次 401 后须用桌面会话取到推送").to_contain_text(
+        "桌面推送样本", timeout=4000)
+    assert received == expected, "S10 桌面端仅补发 Authorization，查询只带通道且无 Referer"
+
+    for outcome, label in (("rejected", "轮询模式 · 推送未授权"), ("redirected", "轮询模式")):
+        received.clear()
+        page.reload()
+        page.locator('button.tab[data-page="server"]').click()
+        expect(page.locator("#sv_stream_mode")).to_have_text(label)
+        assert received == expected, "S10 补发失败后须回退轮询，且不能继续补发或跟随重定向"
+    print("[PASS] 桌面会话在无 cookie 时补发一次，同源 URL 仅带指标通道，拒绝和重定向均回退")
+
+
 def check_monitor_bridge(page):
     parent = urljoin(F.PAGE_URL, "/monitor-bridge-fixture")
     page.route(parent, lambda route: route.fulfill(
@@ -544,8 +590,8 @@ def check_monitor_bridge(page):
     frame.wait_for_function("window.bridgeStreams.length === 1")
     assert frame.evaluate("""() => {
         const [{endpoint, params}] = window.bridgeStreams;
-        return endpoint === "page/server/stream" && params === undefined;
-    }"""), "S9 桥接订阅端点须无附加查询参数"
+        return endpoint === "page/server/stream" && params.channel === "metrics" && Object.keys(params).length === 1;
+    }"""), "S9 桥接订阅端点只允许指标通道参数"
 
     # 真父页会消费 : ping 注释，iframe 看不到心跳。
     page.clock.run_for(31000)
@@ -563,7 +609,153 @@ def check_monitor_bridge(page):
     frame.wait_for_function("window.bridgeStreams.length === 2")
     frame.evaluate('window.dispatchEvent(new PageTransitionEvent("pagehide", {persisted:true}))')
     frame.wait_for_function("window.bridgeUnsubscribed.includes(2)")
-    print("[PASS] sandbox 通过无参数桥接订阅，父页消费心跳时不误降级，关闭后重连和退订")
+    print("[PASS] sandbox 桥接订阅指标通道，父页消费心跳时不误降级，关闭后重连和退订")
+
+
+def check_console_chat_streams(page):
+    polls = []
+
+    def route(request):
+        endpoint = split_url(request)
+        if endpoint == "settings/console-log":
+            return fulfill(request, {"ok": True, "interval": 1500})
+        if endpoint in ("console/log", "events/chat"):
+            polls.append((endpoint, dict(parse_qsl(urlsplit(request.request.url).query))))
+            if endpoint == "console/log":
+                return fulfill(request, {"ok": True, "state": "ok", "state_label": "正常", "reset": False,
+                                         "lines": ["轮询期间日志"], "cursor": "console-poll"})
+            return fulfill(request, {"ok": True, "reset": False, "cursor": "chat-poll", "lines": [
+                {"ts": "12:00:05", "type": "chat", "player": "Alex", "detail": "轮询期间对话"},
+            ]})
+        return F.route(request)
+
+    page.route(F.API_GLOB, route)
+    start = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    page.clock.install(time=start)
+    page.clock.pause_at(start + timedelta(seconds=1))
+    page.add_init_script(r"""(() => {
+        const fetchOriginal = window.fetch.bind(window), encoder = new TextEncoder();
+        window.feedRequests = [];
+        window.feedControllers = new Map();
+        window.failFeed = false;
+        window.feedAbort = [];
+        window.feedClose = id => {
+            window.feedControllers.get(id).close();
+            window.feedControllers.delete(id);
+        };
+        window.feedFrame = ([id, type, payload]) => window.feedControllers.get(id).enqueue(
+            encoder.encode("event: " + type + "\ndata: " + JSON.stringify(payload) + "\n\n")
+        );
+        window.fetch = (url, options) => {
+            const u = new URL(url, location.href);
+            if (!u.pathname.endsWith("/server/stream")) return fetchOriginal(url, options);
+            const channel = u.searchParams.get("channel");
+            if (channel !== "console_log" && channel !== "chat") return fetchOriginal(url, options);
+            const id = window.feedRequests.push(Object.fromEntries(u.searchParams)) - 1;
+            if (window.failFeed) return Promise.resolve(new Response("", {status:503}));
+            const stream = new ReadableStream({start(c) { window.feedControllers.set(id, c); }});
+            options.signal.addEventListener("abort", () => {
+                window.feedAbort.push(id);
+                if (window.feedControllers.has(id)) window.feedClose(id);
+            }, {once:true});
+            return Promise.resolve(new Response(stream, {headers:{"Content-Type":"text/event-stream"}}));
+        };
+    })()""")
+    page.goto(F.PAGE_URL)
+    console_tab = page.locator('button.tab[data-page="console"]')
+    overview_tab = page.locator('button.tab[data-page="overview"]')
+    server_tab = page.locator('button.tab[data-page="server"]')
+    tools_tab = page.locator("#server_tab_tools")
+    console_badge = page.locator("#console_stream_mode")
+    chat_badge = page.locator("#sv_chat_stream_mode")
+    log = page.locator("#console_log_lines")
+    chat = page.locator("#sv_chat .server-chat-row p")
+
+    def request_at(idx):
+        page.wait_for_function("id => id < window.feedRequests.length", arg=idx)
+        return page.evaluate("id => window.feedRequests[id]", idx)
+
+    def frame(idx, channel, cursor, lines, **metadata):
+        payload = {"ok": True, "state": "ok", "state_label": "正常", "reset": False,
+                   "cursor": cursor, "lines": lines, **metadata}
+        page.evaluate("window.feedFrame", [idx, channel, payload])
+
+    assert page.evaluate("window.feedRequests") == [], "M3 非活跃聊天与终端不能订阅"
+    console_tab.click()
+    assert request_at(0) == {"channel": "console_log"}
+    frame(0, "chat", "wrong", ["未知通道内容"])
+    frame(0, "console_log", "c0", [f"已有日志 {i}" for i in range(80)], reset=True)
+    expect(log).to_contain_text("已有日志 79")
+    expect(console_badge).to_have_text("实时推送")
+    at = log.evaluate("log => (log.scrollTop = 20)")
+    frame(0, "console_log", "c1", ["刚追加的日志"])
+    expect(log).to_contain_text("刚追加的日志")
+    assert log.evaluate("log => log.scrollTop") == at, "L1 上滚时新日志不能把位置跳到底端"
+    assert "未知通道内容" not in log.text_content(), "未知 SSE 事件必须忽略"
+
+    page.evaluate("window.feedClose(0)")
+    expect(console_badge).to_have_text("正在重连")
+    page.clock.run_for(1500)
+    assert request_at(1) == {"channel": "console_log", "cursor": "c1"}, "L2 重连必须携带末次日志游标"
+    missed = [f"断开期间日志 {i:02d}" for i in range(50)]
+    frame(1, "console_log", "c2", missed)
+    frame(1, "console_log", "c2", missed)
+    frame(1, "console_log", "c3", [f"后续批次 {i:03d}" for i in range(200)], truncated=True)
+    expect(log).to_contain_text("后续批次 199")
+    assert [line for line in log.text_content().splitlines() if line.startswith("断开期间")] == missed, \
+        "L2 掉线期间的 50 行必须按序收到一次"
+    detail = page.locator("#console_log_detail")
+    assert "已截断" in detail.inner_text(), "L4 终端必须显示已截断"
+    frame(1, "console_log", "c3", [], note="下一次没有新行")
+    expect(detail).to_contain_text("下一次没有新行")
+    assert "已截断" in detail.inner_text(), "L4 无新行的推送不得抹掉截断提示"
+    assert polls == [], "正常推送时终端不得轮询"
+
+    server_tab.click()
+    assert page.evaluate("window.feedAbort.includes(1)"), "L3 离开终端页必须关闭推送"
+    assert page.evaluate("window.feedRequests.length") == 2, "M3 未激活聊天不能订阅"
+    tools_tab.click()
+    assert request_at(2) == {"channel": "chat"}
+    earlier = {"ts": "12:00:01", "type": "chat", "player": "Alex", "detail": "第一条对话"}
+    frame(2, "chat", "m1", [earlier], reset=True)
+    expect(chat).to_have_text(["第一条对话"])
+    expect(chat_badge).to_have_text("实时推送")
+    page.evaluate("window.feedClose(2)")
+    expect(chat_badge).to_have_text("正在重连")
+    page.clock.run_for(1500)
+    assert request_at(3) == {"channel": "chat", "cursor": "m1"}, "M2 重连必须携带末次聊天游标"
+    late = {**earlier, "ts": "12:00:02", "detail": "断开期间对话"}
+    tail = {**earlier, "ts": "12:00:03", "detail": "最新对话"}
+    frame(3, "chat", "m2", [late])
+    frame(3, "chat", "m2", [late])
+    frame(3, "chat", "m3", [tail])
+    expect(chat, "M2 补发的对话只显示一份").to_have_text(["第一条对话", "断开期间对话", "最新对话"])
+    assert polls == [], "正常推送时聊天不得轮询"
+    overview_tab.click()
+    assert page.evaluate("window.feedAbort.includes(3)"), "M3 离开聊天页必须关闭推送"
+
+    page.evaluate("window.failFeed = true")
+    console_tab.click()
+    assert request_at(4) == {"channel": "console_log", "cursor": "c3"}, "L3 切回终端页必须续传"
+    expect(console_badge).to_have_text("轮询模式")
+    expect(log).to_contain_text("轮询期间日志")
+    assert polls[-1] == ("console/log", {"incremental": "1", "cursor": "c3"})
+    server_tab.click()
+    assert request_at(5) == {"channel": "chat", "cursor": "m3"}
+    expect(chat_badge).to_have_text("轮询模式")
+    expect(chat.last).to_have_text("轮询期间对话")
+    assert polls[-1] == ("events/chat", {"incremental": "1", "cursor": "m3"})
+
+    page.evaluate("window.failFeed = false")
+    console_tab.click()
+    assert request_at(6) == {"channel": "console_log", "cursor": "console-poll"}
+    for _ in range(3):
+        frame(6, "status", "ignored", [])
+        page.clock.run_for(8000)
+        expect(console_badge).to_have_text("正在连接")
+    page.clock.run_for(1000)
+    expect(console_badge, "旧服务器只发送 status 时，终端须结束握手等待并降级").to_have_text("轮询模式")
+    print("[PASS] 终端和聊天真实浏览器推送、断流游标续传、切页退订、截断提示及增量轮询兜底")
 
 
 def check_page_lifecycle(page):
@@ -831,17 +1023,21 @@ def main() -> None:
         check_monitor_polling(browser.new_page(viewport=VIEWPORT, reduced_motion="reduce"))
         check_page_lifecycle(browser.new_page(viewport=VIEWPORT, reduced_motion="reduce"))
         check_monitor_stream(browser.new_page(viewport=VIEWPORT, reduced_motion="reduce"))
+        check_monitor_desktop_auth(browser.new_page(viewport=VIEWPORT, reduced_motion="reduce"))
         check_monitor_bridge(browser.new_page(viewport=VIEWPORT, reduced_motion="reduce"))
+        check_console_chat_streams(browser.new_page(viewport=VIEWPORT, reduced_motion="reduce"))
         browser.close()
 
     print("[PASS] 实时服务器卡：四字段齐全、五态分开说、认不出带原文、连不上仍出卡、旧形状可兜底")
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["stream"]:
+    focused = {"stream": check_monitor_stream, "desktop-stream": check_monitor_desktop_auth,
+               "feeds-stream": check_console_chat_streams}
+    if len(sys.argv) == 2 and sys.argv[1] in focused:
         with sync_playwright() as pw:
             browser = pw.chromium.launch(**UI_LAUNCH_KWARGS)
-            check_monitor_stream(browser.new_page(viewport=VIEWPORT, reduced_motion="reduce"))
+            focused[sys.argv[1]](browser.new_page(viewport=VIEWPORT, reduced_motion="reduce"))
             browser.close()
     else:
         main()

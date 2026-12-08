@@ -26,10 +26,12 @@ from astrbot_plugin_Scintilla_MC_Server_Control.core import monitor_stream, play
 PATH = f"{web_api.PAGE_PREFIX}/server/stream"
 
 
-def token(*, kind=None, life=120):
-    claims = {"username": ADMIN, "exp": time.time() + life}
+def token(*, kind=None, life=120, source=None, username=ADMIN):
+    claims = {"username": username, "exp": time.time() + life}
     if kind:
         claims["token_type"] = kind
+    if source:
+        claims["auth_source"] = source
     return jwt.encode(claims, SECRET, algorithm="HS256")
 
 
@@ -44,7 +46,7 @@ def failure():
     return {"ok": False, "card": {"overall": "unreachable", "fields": []}}
 
 
-async def request_stream(handler, *, cookie="", bearer="", query=""):
+async def request_stream(handler, *, cookie="", bearer="", query="", actor=ADMIN):
     headers = []
     if cookie:
         headers.append((b"cookie", f"astrbot_dashboard_jwt={cookie}".encode()))
@@ -52,7 +54,7 @@ async def request_stream(handler, *, cookie="", bearer="", query=""):
         headers.append((b"authorization", f"Bearer {bearer}".encode()))
     req = Request({"type": "http", "method": "GET", "path": f"/api/v1/plugins/extensions/{PATH}",
                    "headers": headers, "query_string": query.encode()})
-    with sdk_web.bind_request_context(sdk_web.PluginRequest(req, username=ADMIN)):
+    with sdk_web.bind_request_context(sdk_web.PluginRequest(req, username=actor)):
         return await handler()
 
 
@@ -78,6 +80,7 @@ class MonitorStreamChecks(unittest.IsolatedAsyncioTestCase):
         api = web_api.McControlWebApi(plugin)
         samples = AsyncMock(side_effect=[success(), success(6)])
         api._sample_stream_status = samples
+        api._read_stream_world = AsyncMock(return_value={"": {"daytime": 0}})
         api.register()
         self.assertNotIn(("POST", PATH), plugin.routes)
         credentials = token()
@@ -103,6 +106,7 @@ class MonitorStreamChecks(unittest.IsolatedAsyncioTestCase):
         plugin = FakePlugin({"kick Steve": "Kicked Steve", "list": EMPTY})
         api = web_api.McControlWebApi(plugin)
         api._sample_stream_status = AsyncMock(return_value=success(1))
+        api._read_stream_world = AsyncMock(return_value={"": {"daytime": 0}})
         api.register()
         response = await request_stream(plugin.routes["GET", PATH], cookie=token())
         stream = plugin._monitor_stream
@@ -147,6 +151,7 @@ class MonitorStreamChecks(unittest.IsolatedAsyncioTestCase):
         registered = host.context.register_web_api.__self__.routes
         api.register()
         api._sample_stream_status = AsyncMock(return_value=success())
+        api._read_stream_world = AsyncMock(return_value={"": {"daytime": 0}})
         response = await request_stream(registered["GET", PATH], cookie=token())
         stream = host._monitor_stream
         self.addAsyncCleanup(stream.close)
@@ -210,13 +215,20 @@ class MonitorStreamChecks(unittest.IsolatedAsyncioTestCase):
         plugin = FakePlugin()
         api = web_api.McControlWebApi(plugin)
         api._sample_stream_status = AsyncMock(return_value=success())
+        api._read_stream_world = AsyncMock(return_value={"": {"daytime": 0}})
         handler = api.get_server_stream
         credentials = token()
-        for args in ({}, {"bearer": credentials}, {"query": f"token={credentials}"},
-                     {"cookie": token(kind="plugin_page_asset")}, {"cookie": token(life=-5)}):
+        desktop = token(source="desktop")
+        asset = token(kind="plugin_page_asset", source="desktop")
+        for args in ({}, {"bearer": credentials}, {"query": f"token={desktop}"},
+                     {"query": f"asset_token={asset}"}, {"bearer": asset}, {"cookie": asset},
+                     {"cookie": token(life=-5)}, {"bearer": token(source="desktop", life=-5)},
+                     {"bearer": desktop, "actor": "api_key:sample"},
+                     {"bearer": token(source="desktop", username="other-user")},
+                     {"bearer": jwt.encode({"username": ADMIN, "auth_source": "desktop"}, SECRET, algorithm="HS256")}):
             response = await request_stream(handler, **args)
             if response.status_code != 401:
-                raise AssertionError("S9 监控流只接受有效的 Dashboard 会话 cookie")
+                raise AssertionError("S9 监控流必须拒绝普通 Bearer、越权、过期和页面资源凭据")
         self.assertFalse(hasattr(plugin, "_monitor_stream"))
         for missing in (False, True):
             with patch.dict(vars(sdk_web)):
@@ -231,6 +243,24 @@ class MonitorStreamChecks(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.headers["connection"], "keep-alive")
                 self.assertNotIn(credentials, json.dumps(await reading(response.body_iterator)))
                 await response.body_iterator.aclose()
+
+    async def test_desktop_bearer_without_valid_cookie_gets_status(self):
+        plugin = FakePlugin()
+        api = web_api.McControlWebApi(plugin)
+        api._sample_stream_status = AsyncMock(return_value=success())
+        api._read_stream_world = AsyncMock(return_value={"": {"daytime": 0}})
+        api.register()
+        desktop = token(source="desktop")
+        for cookie in ("", token(life=-5)):
+            response = await request_stream(plugin.routes["GET", PATH], cookie=cookie, bearer=desktop)
+            if response.status_code != 200:
+                raise AssertionError("S9 无有效 cookie 的桌面会话 Bearer 必须收到实时事件")
+            self.addAsyncCleanup(plugin._monitor_stream.close)
+            self.addAsyncCleanup(response.body_iterator.aclose)
+            sample = await reading(response.body_iterator)
+            self.assertEqual(sample["online"], 0)
+            self.assertNotIn(desktop, json.dumps(sample))
+            await response.body_iterator.aclose()
 
 
 if __name__ == "__main__":

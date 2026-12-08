@@ -11,6 +11,30 @@ from . import server_card
 SAMPLE_INTERVAL = 2.0
 HEARTBEAT_INTERVAL = 15.0
 _MSPT_WINDOWS = {"/mspt": "1 分钟均值", "/tick query": "约 5 秒样本", "/forge tps": "全服平均 tick 耗时"}
+_PING = object()
+
+
+async def stream_updates(queue, expires_at):
+    """在数据之外独立发心跳，并按原会话到期时间关闭。"""
+    ping_at = time.monotonic() + HEARTBEAT_INTERVAL
+    while time.time() < expires_at:
+        now = time.monotonic()
+        if now >= ping_at:
+            ping_at = now + HEARTBEAT_INTERVAL
+            yield _PING
+            continue
+        try:
+            async with asyncio.timeout(min(ping_at - now, expires_at - time.time())):
+                update = await queue.get()
+        except TimeoutError:
+            continue
+        if update is None or time.time() >= expires_at:
+            break
+        yield update
+
+
+def event_frame(name, payload):
+    return f"event: {name}\ndata: " + json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n\n"
 
 
 def _metrics(status):
@@ -48,6 +72,7 @@ class MonitorStream:
         self._latest = None
         self._last_success = None
         self._sample_generation = None
+        self.channels = {}
 
     def latest(self):
         if self._subscribers and self._sample_generation == self._generation():
@@ -99,7 +124,7 @@ class MonitorStream:
         for queue in self._subscribers:
             self._offer(queue, (self._sample_generation, payload))
 
-    async def events(self, expires_at):
+    async def events(self, expires_at, *, event_name="status"):
         if self._closed or time.time() >= expires_at:
             return
         queue = asyncio.Queue(maxsize=1)
@@ -107,24 +132,16 @@ class MonitorStream:
             queue.put_nowait((self._sample_generation, latest))
         self._subscribers.add(queue)
         self._start()
-        ping_at = time.monotonic() + HEARTBEAT_INTERVAL
         try:
-            while not self._closed and time.time() < expires_at:
-                now = time.monotonic()
-                if now >= ping_at:
-                    ping_at = now + HEARTBEAT_INTERVAL
+            async for update in stream_updates(queue, expires_at):
+                if self._closed:
+                    break
+                if update is _PING:
                     yield ": ping\n\n"
                     continue
-                try:
-                    async with asyncio.timeout(min(ping_at - now, expires_at - time.time())):
-                        update = await queue.get()
-                except TimeoutError:
-                    continue
-                if update is None or self._closed or time.time() >= expires_at:
-                    break
                 generation, payload = update
                 if generation == self._generation():
-                    yield "event: status\ndata: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+                    yield event_frame(event_name, payload)
         finally:
             self._subscribers.discard(queue)
             if not self._subscribers and not self._closed:
@@ -143,4 +160,5 @@ class MonitorStream:
         for queue in self._subscribers:
             self._offer(queue, None)
         await self._stop_sampler()
+        await asyncio.gather(*(channel.close() for channel in self.channels.values()))
         self._latest = self._last_success = None

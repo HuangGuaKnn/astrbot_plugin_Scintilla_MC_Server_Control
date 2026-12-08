@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
 
 import ui_theme_check as fixtures
 from _paths import UI_LAUNCH_KWARGS
@@ -111,7 +112,7 @@ def check_broadcast_history(page):
     page.locator("#bc_msg").fill("失败样本")
     page.locator("#bc_send").click()
     expect(page.locator("#bc_out")).to_contain_text("服务端拒绝")
-    with page.expect_response("**/page/events/chat"):
+    with page.expect_response(lambda response: urlsplit(response.url).path.endswith("/page/events/chat")):
         page.clock.run_for(2000)
     expect(rows.locator("p")).to_have_text(["收到", *[sample[1] for sample in samples]])
 

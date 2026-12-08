@@ -664,7 +664,10 @@ def unreachable_payload(plugin, reason: str) -> dict:
     return build_payload(_unreachable_fields(reason) + [_version_field(plugin)], rcon_connected=False)
 
 
-async def sample_with(rcon, plugin) -> dict:
+_PROBE_DAYTIME = object()
+
+
+async def sample_with(rcon, plugin, *, daytime=_PROBE_DAYTIME) -> dict:
     """用**已有**的 RCON 连接采样四个字段（调用方已持有连接时用这个）。
 
     单独开这个入口是为了「一次采样喂多个消费者」：``/server/status`` 既要用
@@ -674,8 +677,12 @@ async def sample_with(rcon, plugin) -> dict:
     version = _version_field(plugin)
     if rcon is None:
         return build_payload(_unreachable_fields("RCON 未连接") + [version], rcon_connected=False)
-    fields = [await _probe_online(rcon), await _probe_daytime(rcon),
-              _tps_field(await probe_tps(plugin, rcon, sample=True))]
+    fields = [await _probe_online(rcon)]
+    if daytime is _PROBE_DAYTIME:
+        daytime = await _probe_daytime(rcon)
+    if daytime is not None:
+        fields.append(daytime)
+    fields.append(_tps_field(await probe_tps(plugin, rcon, sample=True)))
     return build_payload(fields + [version], rcon_connected=True)
 
 

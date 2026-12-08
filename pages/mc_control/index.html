@@ -1215,7 +1215,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;op
 
   <section id="server_panel_world" class="server-panel" role="tabpanel" aria-labelledby="server_tab_world" tabindex="0" hidden>
     <section class="card" aria-labelledby="world_dimensions">
-      <h3 id="world_dimensions"><span class="dot" style="background:var(--cyan)"></span>维度<span class="right" id="world_refresh_host"></span></h3>
+      <h3 id="world_dimensions"><span class="dot" style="background:var(--cyan)"></span>维度<span class="right"><span class="badge" id="world_clock_mode" role="status" hidden></span><span id="world_refresh_host"></span></span></h3>
       <table class="world-dimensions">
         <thead><tr><th scope="col">维度</th><th scope="col">时间</th><th scope="col">天气</th><th scope="col" id="world_actions_column" hidden>操作</th></tr></thead>
         <tbody>
@@ -1231,6 +1231,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;op
         </tbody>
       </table>
       <div class="world-notes" id="world_daytime_note"></div>
+      <div class="world-notes muted" id="world_clock_note" hidden></div>
       <div class="player-result" id="world_result" role="status"></div>
     </section>
     <section class="card" aria-labelledby="world_settings">
@@ -1326,7 +1327,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;op
       <div class="hint" style="margin-top:8px">三种广播分别使用「设置 → 外观」中对应的文本颜色。聊天栏固定署名 <b>[Server]</b>。模拟任务输出使用配置的「反馈署名」。全屏标题只显示正文。</div>
       </div>
       <section class="card" aria-labelledby="sv_chat_title">
-        <h3 id="sv_chat_title">对话与广播 <span class="right"><button type="button" id="sv_chat_latest" disabled>回到最新</button></span></h3>
+        <h3 id="sv_chat_title">对话与广播 <span class="right"><span class="badge dim" id="sv_chat_stream_mode" role="status"></span> <button type="button" id="sv_chat_latest" disabled>回到最新</button></span></h3>
         <div class="server-chat" id="sv_chat" tabindex="0" role="region" aria-labelledby="sv_chat_title">
           <span class="muted server-chat-empty">正在读取对话与广播…</span>
         </div>
@@ -1351,7 +1352,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;op
   <div class="beta-tag" role="note" id="console_beta_tag">
     <span class="beta-dot" aria-hidden="true"></span>Beta 实验性页面 · 部分页面可能出现意料中的问题
   </div>
-  <p class="console-notice" id="console_notice">这不是实时终端（RCON 一问一答）。<strong>命令会立即在服务端执行。</strong>日志通过轮询更新。分级表只覆盖常见命令；<strong>插件命令不在表内，同样会立即执行。</strong></p>
+  <p class="console-notice" id="console_notice">这不是实时终端（RCON 一问一答）。<strong>命令会立即在服务端执行。</strong>日志优先实时推送，连接失败时切至轮询。分级表只覆盖常见命令；<strong>插件命令不在表内，同样会立即执行。</strong></p>
   <div class="grid g2">
     <section class="card" aria-labelledby="console_title">
       <h3 id="console_title"><span class="dot" style="background:var(--cyan)"></span>命令终端 <span class="badge amb right" id="console_mode" hidden>白名单模式</span></h3>
@@ -1372,7 +1373,7 @@ body::before{content:"";position:fixed;inset:0;z-index:-1;pointer-events:none;op
       </div>
     </section>
     <section class="card" aria-labelledby="console_log_title">
-      <h3 id="console_log_title"><span class="dot" style="background:var(--faint)"></span>服务端日志尾 <span class="right"><button id="console_log_toggle" type="button" aria-pressed="false">暂停</button></span></h3>
+      <h3 id="console_log_title"><span class="dot" style="background:var(--faint)"></span>服务端日志尾 <span class="right"><span class="badge dim" id="console_stream_mode" role="status"></span> <button id="console_log_toggle" type="button" aria-pressed="false">暂停</button></span></h3>
       <div class="console-log-settings">
         <span id="console_poll_label" class="muted">刷新间隔 1 秒</span>
         <button class="jump" id="console_poll_jump" type="button">到设置页修改</button>
@@ -2597,13 +2598,14 @@ function renderServerCard(card){
   host.innerHTML = head + `<div class="sc-metrics">${rows}</div>`;
 }
 
-// ============ 终端：命令问答与日志轮询 ============
+// ============ 终端：命令问答与日志 ============
 const CONSOLE_POLL_DEFAULT = 1000;
 const CONSOLE_POLL_OPTIONS = [1000, 1500, 3000];
 // 终端命令预览的去抖间隔。250ms 实测打字时提示仍会闪（连续击键间隔常在 100-200ms），
 // 400ms 足以跨过两次击键，而停顿 400ms 基本就是「打完了或在想」——提示正好在这时出现。
 const CONSOLE_PREVIEW_MS = 400;
 const CONSOLE_HISTORY_LIMIT = 100;
+const CONSOLE_LOG_HISTORY_LIMIT = 2000;
 const CONSOLE_FORBIDDEN = "仅 AstrBot WebUI 管理员可访问";
 let consoleBusy = false;
 let consoleDenied = false;
@@ -2614,6 +2616,8 @@ let consoleLogTimer;
 let consoleLogPending = false;
 let consoleLogEpoch = 0;
 let consoleLogCursor = "";
+let consoleLogLines = [];
+let consoleLogTruncated = false;
 let consolePollMs = CONSOLE_POLL_DEFAULT;
 let consolePollReady = false;
 let consolePollConfigRevision = 0;
@@ -2829,35 +2833,77 @@ function consolePollingActive(){
     && $("page_console").classList.contains("active");
 }
 
+const consoleStream = createPageStream({
+  channel:"console_log", isVisible:consolePollingActive, getCursor:() => consoleLogCursor,
+  onMode(state, unauthorized, previous){
+    showPageStreamMode($("console_stream_mode"), state, unauthorized);
+    if(state === "poll"){
+      if(previous !== "poll") pollConsoleLog();
+    }else{
+      ++consoleLogEpoch;
+      clearTimeout(consoleLogTimer);
+    }
+  },
+  onSample:renderConsoleLog,
+});
+
 function syncConsolePolling(){
   ++consoleLogEpoch;
   clearTimeout(consoleLogTimer);
-  if(consolePollingActive()) pollConsoleLog();
+  if(!consolePollingActive()){
+    consoleStream.stop();
+    if(consoleDenied){
+      consoleLogLines = [];
+      consoleLogTruncated = false;
+    }
+    $("console_stream_mode").textContent = consoleLogPaused ? "已暂停" : "";
+    return;
+  }
+  consoleStream.start();
+  if(consoleStream.mode === "poll") pollConsoleLog();
+}
+
+function renderConsoleLog(response){
+  if(consolePermissionDenied(response)) return;
+  renderConsoleMode(response);
+  setConsoleBadge($("console_log_state"), response.state ? response : {
+    state:"unreachable", state_label:"读取失败",
+  });
+  if(response.reset === true) consoleLogTruncated = false;
+  if(response.truncated) consoleLogTruncated = true;
+  const detail = [response.note || response.error, consoleLogTruncated && "已截断"].filter(Boolean);
+  const oldCursor = consoleLogCursor;
+  if(typeof response.cursor === "string") consoleLogCursor = response.cursor;
+  if(Array.isArray(response.lines) && (response.lines.length || response.state !== "unreachable")){
+    // 旧主机返回快照。支持增量时，重复的游标不能再次追加。
+    if(response.reset !== false || oldCursor !== response.cursor){
+      const combined = response.reset === false ? consoleLogLines.concat(response.lines) : response.lines;
+      if(combined.length > CONSOLE_LOG_HISTORY_LIMIT) detail.push(`仅保留最近 ${CONSOLE_LOG_HISTORY_LIMIT} 行`);
+      consoleLogLines = combined.slice(-CONSOLE_LOG_HISTORY_LIMIT);
+      const log = $("console_log_lines");
+      const atEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 12;
+      const previousScroll = log.scrollTop;
+      log.textContent = redactServerText(consoleLogLines.join("\n")) || "暂无日志内容";
+      log.scrollTop = atEnd ? log.scrollHeight : previousScroll;
+    }
+  }
+  $("console_log_detail").textContent = redactServerText(detail.join(" · "));
 }
 
 async function pollConsoleLog(){
-  if(!consolePollingActive() || consoleLogPending) return;
+  if(!consolePollingActive() || consoleStream.mode !== "poll" || consoleLogPending) return;
   const revision = consoleLogEpoch;
   consoleLogPending = true;
   try{
-    const response = await consoleRequest("console/log", "GET", consoleLogCursor ? {cursor:consoleLogCursor} : undefined)
+    const response = await consoleRequest("console/log", "GET", {
+      incremental:1, ...(consoleLogCursor ? {cursor:consoleLogCursor} : {}),
+    })
       .catch(() => ({error:"读取日志请求失败"}));
-    if(revision !== consoleLogEpoch || consolePermissionDenied(response)) return;
-    renderConsoleMode(response);
-    setConsoleBadge($("console_log_state"), response.state ? response : {
-      state:"unreachable", state_label:"读取失败",
-    });
-    $("console_log_detail").textContent = redactServerText(response.note || response.error || "");
-    if(typeof response.cursor === "string") consoleLogCursor = response.cursor;
-    if(Array.isArray(response.lines) && (response.lines.length || response.state !== "unreachable")){
-      const log = $("console_log_lines");
-      const atEnd = log.scrollHeight - log.clientHeight - log.scrollTop < 12;
-      log.textContent = redactServerText(response.lines.join("\n")) || "暂无日志内容";
-      if(atEnd) log.scrollTop = log.scrollHeight;
-    }
+    if(revision !== consoleLogEpoch || consoleStream.mode !== "poll") return;
+    renderConsoleLog(response);
   }finally{
     consoleLogPending = false;
-    if(consolePollingActive()){
+    if(consolePollingActive() && consoleStream.mode === "poll"){
       consoleLogTimer = setTimeout(pollConsoleLog, revision === consoleLogEpoch ? consolePollMs : 0);
     }
   }
@@ -3849,10 +3895,7 @@ let monitorPollingEpoch;
 let serverStatusRequest;
 let serverEventsRequest;
 let serverEventsMarkup;
-let monitorStream;
-let monitorStreamRetry;
 let monitorStreamMode;
-let monitorStreamFailures = 0;
 let monitorLatestSample;
 
 function applyMonitorInterval(value){
@@ -3873,91 +3916,59 @@ function monitorIsVisible(){
     && !pageRequests.signal.aborted && $("page_server").classList.contains("active") && !$("server_panel_monitor").hidden;
 }
 
-function showMonitorStreamMode(state, unauthorized = false){
-  const badge = $("sv_stream_mode");
+function showPageStreamMode(badge, state, unauthorized){
   const labels = {
     connecting:"正在连接", sse:"实时推送", reconnecting:"正在重连",
     poll:unauthorized ? "轮询模式 · 推送未授权" : "轮询模式",
   };
   if(badge.textContent !== labels[state]) badge.textContent = labels[state];
   badge.className = "badge " + (state === "sse" ? "ok" : state === "connecting" ? "" : "warn");
-  $("sv_poll_jump").hidden = state !== "poll";
-  monitorStreamMode = state;
 }
 
 function unsubscribeMonitorBridge(id){
   return Promise.resolve().then(() => bridge.unsubscribeSSE(id)).catch(() => {});
 }
 
-function closeMonitorStream(){
-  const attempt = monitorStream;
-  monitorStream = undefined;
-  if(!attempt) return;
-  clearTimeout(attempt.watchdog);
-  attempt.controller.abort();
-  if(attempt.bridgeId) unsubscribeMonitorBridge(attempt.bridgeId);
-}
-
-function monitorStreamFailed(attempt, error){
-  if(attempt !== monitorStream) return;
-  closeMonitorStream();
-  if(!monitorIsVisible()) return;
-  const unauthorized = error?.status === 401 || /\b401\b|未授权|登录|unauthorized/i.test(error?.message || "");
-  ++monitorStreamFailures;
-  if(unauthorized || !monitorLatestSample || monitorStreamFailures >= 3){
-    const enteringPoll = monitorStreamMode !== "poll";
-    showMonitorStreamMode("poll", unauthorized);
-    if(enteringPoll) loadServerStatus();
-  }else if(monitorStreamMode !== "poll") showMonitorStreamMode("reconnecting");
-  monitorStreamRetry = setTimeout(startMonitorStream,
-    monitorStreamMode === "poll" ? MONITOR_STREAM_PROBE_MS : MONITOR_STREAM_RETRY_MS);
-}
-
-function monitorStreamActivity(attempt){
-  if(attempt !== monitorStream) return;
-  clearTimeout(attempt.watchdog);
-  attempt.watchdog = setTimeout(() => monitorStreamFailed(attempt), MONITOR_STREAM_IDLE_MS);
-}
-
-function receiveMonitorSample(attempt, payload){
-  if(attempt !== monitorStream || !monitorIsVisible() || typeof payload?.ok !== "boolean") return;
-  const now = Date.now();
-  attempt.firstSampleAt ??= now;
-  // 一帧后又断开的连接仍计入连续断连。稳定推送后才重新计数。
-  if(monitorStreamMode === "poll" || now - attempt.firstSampleAt >= 2 * MONITOR_STREAM_RETRY_MS){
-    monitorStreamFailures = 0;
+async function readPageEventStream(signal, params, onActivity, receive){
+  const url = window.location.origin + DIRECT_PREFIX + "server/stream?" + new URLSearchParams(params);
+  const options = {
+    credentials:"same-origin", referrerPolicy:"no-referrer",
+    headers:{Accept:"text/event-stream"}, signal,
+  };
+  let response = await fetch(url, options);
+  if(response.status === 401 && !signal.aborted){
+    // 桌面端用 Dashboard 原有的会话存储。独立页面没有宿主的 fetch 包装。
+    let token;
+    try{ token = window.localStorage.getItem("token")?.trim(); }catch(_){}
+    if(token && !/[\r\n]/.test(token)){
+      response.body?.cancel().catch(() => {});
+      response = await fetch(url, {
+        ...options, redirect:"error", headers:{...options.headers, Authorization:`Bearer ${token}`},
+      });
+    }
   }
-  monitorLatestSample = payload;
-  showMonitorStreamMode("sse");
-  renderServerStatus(payload);
-}
-
-async function readMonitorStream(attempt){
-  const response = await fetch(DIRECT_PREFIX + "server/stream", {
-    credentials:"same-origin", headers:{Accept:"text/event-stream"}, signal:attempt.controller.signal,
-  });
   if(!response.ok) throw Object.assign(new Error("推送连接失败"), {status:response.status});
   if(!response.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream") || !response.body){
     throw new Error("未收到监控推送流");
   }
-  monitorStreamActivity(attempt);
+  onActivity();
   const reader = response.body.getReader(), decoder = new TextDecoder();
   let buffer = "", data = [], eventType = "";
   try{
-    while(attempt === monitorStream){
+    while(!signal.aborted){
       const {done, value} = await reader.read();
       if(done) break;
-      monitorStreamActivity(attempt);
+      onActivity();
       buffer += decoder.decode(value, {stream:true});
       let end;
       while((end = buffer.indexOf("\n")) >= 0){
         const line = buffer.slice(0, end).replace(/\r$/, "");
         buffer = buffer.slice(end + 1);
         if(!line){
-          if(eventType === "status" && data.length){
+          if(eventType && data.length){
             let payload;
             try{ payload = JSON.parse(data.join("\n")); }catch(_){}
-            receiveMonitorSample(attempt, payload);
+            receive(eventType, payload);
           }
           data = [];
           eventType = "";
@@ -3970,34 +3981,125 @@ async function readMonitorStream(attempt){
   }
 }
 
-async function startMonitorStream(){
-  if(!monitorIsVisible() || monitorStream) return;
-  const attempt = {controller:new AbortController()};
-  monitorStream = attempt;
-  monitorStreamActivity(attempt);
-  try{
-    if(mode === "bridge"){
-      // AstrBot 的父页同源取流，登录 cookie 随请求发送。
-      const id = await bridge.subscribeSSE(P + "server/stream", {
-        // 父页处理注释心跳，只会上报数据和 EOF / 读取错误。
-        // 握手完成后由父页判断连接断开，避免 RCON 尚未采完时误回退。
-        onOpen:() => clearTimeout(attempt.watchdog),
-        onMessage:event => {
-          if(event.eventType === "status") receiveMonitorSample(attempt, event.parsed);
-        },
-        onError:error => monitorStreamFailed(attempt, error),
-        onClose:() => monitorStreamFailed(attempt),
-      });
-      if(attempt === monitorStream) attempt.bridgeId = id;
-      else await unsubscribeMonitorBridge(id);
+function createPageStream({channel, isVisible, onMode, onSample, getCursor = () => ""}){
+  let stream, retry, streamMode, wasUnauthorized;
+  let failures = 0, hasSample = false;
+
+  function showMode(state, unauthorized = false){
+    if(state === streamMode && unauthorized === wasUnauthorized) return;
+    const previous = streamMode;
+    streamMode = state;
+    wasUnauthorized = unauthorized;
+    onMode(state, unauthorized, previous);
+  }
+
+  function close(){
+    const attempt = stream;
+    stream = undefined;
+    if(!attempt) return;
+    clearTimeout(attempt.watchdog);
+    attempt.controller.abort();
+    if(attempt.bridgeId) unsubscribeMonitorBridge(attempt.bridgeId);
+  }
+
+  function failed(attempt, error){
+    if(attempt !== stream) return;
+    close();
+    if(!isVisible()) return;
+    const unauthorized = error?.status === 401 || /\b401\b|未授权|登录|unauthorized/i.test(error?.message || "");
+    ++failures;
+    if(unauthorized || !hasSample || failures >= 3){
+      showMode("poll", unauthorized);
+    }else if(streamMode !== "poll") showMode("reconnecting");
+    retry = setTimeout(connect, streamMode === "poll" ? MONITOR_STREAM_PROBE_MS : MONITOR_STREAM_RETRY_MS);
+  }
+
+  function activity(attempt){
+    if(attempt !== stream) return;
+    if(channel !== "metrics" && attempt.watchdog !== undefined && attempt.firstSampleAt === undefined) return;
+    clearTimeout(attempt.watchdog);
+    attempt.watchdog = setTimeout(() => failed(attempt), MONITOR_STREAM_IDLE_MS);
+  }
+
+  function receive(attempt, type, payload){
+    if(attempt !== stream || !isVisible() || !payload || typeof payload !== "object") return;
+    if(type !== channel && !(channel === "metrics" && type === "status")) return;
+    if(channel === "metrics" && typeof payload.ok !== "boolean") return;
+    if(attempt.firstSampleAt === undefined && attempt.cursor !== getCursor()){
+      // 探测期间轮询可能已提交新游标。用它重开推送，避免两个通道交叠重复读取。
+      close();
+      showMode("reconnecting");
+      connect();
       return;
     }
-    await readMonitorStream(attempt);
-    monitorStreamFailed(attempt);
-  }catch(error){
-    monitorStreamFailed(attempt, error);
+    const now = Date.now();
+    attempt.firstSampleAt ??= now;
+    if(mode === "bridge") clearTimeout(attempt.watchdog);
+    else activity(attempt);
+    if(streamMode === "poll" || now - attempt.firstSampleAt >= 2 * MONITOR_STREAM_RETRY_MS) failures = 0;
+    hasSample = true;
+    showMode("sse");
+    onSample(payload);
   }
+
+  async function connect(){
+    if(!isVisible() || stream) return;
+    const attempt = {controller:new AbortController(), cursor:getCursor()};
+    stream = attempt;
+    const params = {channel};
+    if(attempt.cursor) params.cursor = attempt.cursor;
+    const onEvent = (type, payload) => receive(attempt, type, payload);
+    activity(attempt);
+    try{
+      if(mode === "bridge"){
+        const id = await bridge.subscribeSSE(P + "server/stream", {
+          // 父页消费注释心跳。旧后端可能忽略非指标通道参数，要等到该通道首帧才确认。
+          onOpen:() => { if(channel === "metrics") clearTimeout(attempt.watchdog); },
+          onMessage:event => onEvent(event.eventType, event.parsed),
+          onError:error => failed(attempt, error),
+          onClose:() => failed(attempt),
+        }, params);
+        if(attempt === stream) attempt.bridgeId = id;
+        else await unsubscribeMonitorBridge(id);
+        return;
+      }
+      await readPageEventStream(attempt.controller.signal, params, () => activity(attempt), onEvent);
+      failed(attempt);
+    }catch(error){
+      failed(attempt, error);
+    }
+  }
+
+  return {
+    get mode(){ return streamMode; },
+    start(){
+      if(streamMode || !isVisible()) return;
+      showMode("connecting");
+      connect();
+    },
+    stop(){
+      clearTimeout(retry);
+      close();
+      streamMode = undefined;
+      failures = 0;
+      hasSample = false;
+    },
+  };
 }
+
+const metricsStream = createPageStream({
+  channel:"metrics", isVisible:monitorIsVisible,
+  onMode(state, unauthorized, previous){
+    showPageStreamMode($("sv_stream_mode"), state, unauthorized);
+    $("sv_poll_jump").hidden = state !== "poll";
+    monitorStreamMode = state;
+    if(state === "poll" && previous !== "poll") loadServerStatus();
+  },
+  onSample(payload){
+    monitorLatestSample = payload;
+    renderServerStatus(payload);
+  },
+});
 
 function syncServerMonitor(){
   clearTimeout(monitorTimer);
@@ -4006,14 +4108,11 @@ function syncServerMonitor(){
     monitorActive = active;
     ++monitorEpoch;
     if(active){
-      monitorStreamFailures = 0;
       monitorLatestSample = undefined;
-      showMonitorStreamMode("connecting");
-      startMonitorStream();
+      metricsStream.start();
       refreshServerMonitor();
     }else{
-      clearTimeout(monitorStreamRetry);
-      closeMonitorStream();
+      metricsStream.stop();
     }
   }else if(active && monitorPollingEpoch !== monitorEpoch){
     monitorTimer = setTimeout(refreshServerMonitor, monitorPollSeconds * 1000);
@@ -4060,6 +4159,10 @@ let worldSelection;
 let worldWriting;
 let worldRefreshQueued = false;
 let worldDetailsQueued = false;
+let worldCalibration;
+let worldClockTimer;
+const worldStream = createPageStream({channel:"world", isVisible:worldIsVisible,
+  onMode:showWorldStreamMode, onSample:receiveWorldSample});
 
 function worldMarkup(id, html){
   const host = $(id);
@@ -4092,15 +4195,64 @@ function updateWorldButtons(){
   }
 }
 
+function renderWorldClock(data){
+  const cell = $("world_daytime"), note = $("world_clock_note");
+  const sample = worldCalibration;
+  let label = sample ? "—" : data?.daytime?.clock || "—", explanation = "", calibratedAt = "";
+  if(sample && Number.isInteger(sample.daytime) && sample.daytime >= 0 && sample.daytime < 24000){
+    const seconds = Math.max(0, Math.floor((performance.now() - sample.received) / 1000));
+    const advances = worldStream.mode === "sse" && sample.daylight_cycle === true;
+    const ticks = sample.daytime + (advances ? seconds * 20 : 0);
+    const current = ticks % 24000;
+    const hh = Math.floor(current / 1000 + 6) % 24;
+    const mm = Math.floor((current % 1000) * 0.06);
+    const day = Number.isInteger(sample.day) ? `Day ${sample.day + Math.floor(ticks / 24000)} · ` : "";
+    label = `${day}${String(hh).padStart(2, "0")}:${String(mm).padStart(2, "0")}`;
+    const origin = advances ? "按 20 tick/s 推算" : sample.daylight_cycle === false ? "昼夜循环已冻结" : "服务端校准值";
+    explanation = `${origin} · ${seconds} 秒前收到校准`;
+    if(Number.isFinite(sample.sampled_at)) calibratedAt = `服务端校准时间 ${new Date(sample.sampled_at * 1000).toLocaleString()}`;
+  }
+  if(cell.textContent !== label) cell.textContent = label;
+  cell.classList.toggle("world-value", label !== "—");
+  note.hidden = !explanation;
+  if(note.textContent !== explanation) note.textContent = explanation;
+  if(calibratedAt) note.title = calibratedAt;
+  else note.removeAttribute("title");
+}
+
+function showWorldStreamMode(state, unauthorized, previous){
+  const badge = $("world_clock_mode");
+  const labels = {sse:"实时校准", connecting:"正在连接", reconnecting:"正在重连",
+    poll:unauthorized ? "轮询模式 · 推送未授权" : "轮询模式"};
+  badge.hidden = !labels[state];
+  badge.textContent = labels[state] || "";
+  badge.className = "badge " + (state === "sse" ? "ok" : "warn");
+  if(state === "poll" && (previous === "sse" || previous === "reconnecting") && worldIsVisible()){
+    worldCalibration = undefined;
+    if(worldPending !== worldEpoch) loadWorld();
+  }
+  renderWorldClock(worldData);
+  syncServerWorld();
+}
+
+function receiveWorldSample(payload){
+  if(!worldIsVisible() || worldWriting || worldSelection) return;
+  worldCalibration = {...payload, received:performance.now()};
+  if(worldData && payload.daylight_status){
+    worldData = {...worldData, daylight:payload.daylight_status};
+  }
+  renderWorld(worldData);
+}
+
 function renderWorld(data){
   const admin = data?.authorized === true;
-  const {daytime, daylight, recent, info, disabled} = data || {};
-  $("world_daytime").textContent = daytime?.clock || "—";
-  $("world_daytime").classList.toggle("world-value", Boolean(daytime?.clock));
+  const {daylight, recent, info, disabled} = data || {};
+  const daytime = worldCalibration?.daytime_status || data?.daytime;
+  renderWorldClock(data);
   $("world_weather").textContent = recent?.weather
     ? `最近一次设置 · ${WORLD_OPTIONS.weather[recent.weather]}` : "未知（无查询命令）";
   worldMarkup("world_daytime_note", worldFailure(daytime) ||
-    (data?.ok === false ? '<span class="muted">无法读取世界状态</span>' :
+    (data?.ok === false && !worldCalibration ? '<span class="muted">无法读取世界状态</span>' :
       daytime?.boundary_confirmed === false ? '<span class="muted">游戏时间响应边界未确认</span>' : ""));
   worldMarkup("world_daylight_note", worldFailure(daylight));
 
@@ -4234,15 +4386,21 @@ function syncServerWorld(){
   if(active !== worldActive){
     worldActive = active;
     ++worldEpoch;
+    worldCalibration = undefined;
     if(active){
       loadWorld(true);
       loadWorldRules("common");
       loadWorldRules("advanced");
+      worldClockTimer = setInterval(() => renderWorldClock(worldData), 1000);
+      worldStream.start();
+    }else{
+      clearInterval(worldClockTimer);
+      worldStream.stop();
+      if(worldSelection) $("world_dialog").close();
     }
-    else if(worldSelection) $("world_dialog").close();
     return;
   }
-  if(active && !worldWriting && !worldSelection && worldPending !== worldEpoch){
+  if(active && worldStream.mode === "poll" && !worldWriting && !worldSelection && worldPending !== worldEpoch){
     worldTimer = setTimeout(loadWorld, monitorPollSeconds * 1000);
   }
 }
@@ -4261,10 +4419,16 @@ async function loadWorld(details = false){
   clearTimeout(worldTimer);
   worldPending = revision;
   updateWorldButtons();
+  const started = performance.now();
   try{
     const result = await callWorldGet("world/status", includeDetails ? {details:"1"} : undefined).catch(() => null);
     if(revision !== worldEpoch || worldWriting || worldSelection) return;
     if(result?.ok === true){
+      if(worldCalibration){
+        const timed = Number.isFinite(result.daytime_sampled_at) && Number.isFinite(worldCalibration.sampled_at);
+        const current = timed ? result.daytime_sampled_at >= worldCalibration.sampled_at : worldCalibration.received <= started;
+        if(current) worldCalibration = undefined;
+      }
       const previousInfo = worldData?.remote === result.remote && worldData?.authorized === result.authorized
         ? worldData?.info : null;
       worldData = {...result, info:result.info ?? previousInfo};
@@ -4530,10 +4694,15 @@ const CHAT_TYPES = new Set(["chat", "whisper", "me", "broadcast"]);
 const CHAT_LABELS = {whisper:" · 私聊", me:" · 动作"};
 const BROADCAST_LABELS = {chat:"聊天栏", title:"全屏标题", task:"模拟任务输出"};
 const CHAT_POLL_MS = 2000;
+const CHAT_HISTORY_LIMIT = 500;
 let chatActive = false;
 let chatEpoch = 0;
 let chatTimer;
 let chatSnapshot = "";
+let chatPending = false;
+let chatCursor = "";
+let chatEvents = [];
+let chatTruncated = false;
 
 function chatAtEnd(host){
   return host.scrollHeight - host.clientHeight - host.scrollTop < 8;
@@ -4579,27 +4748,68 @@ function renderServerChat(events){
   $("sv_chat_latest").disabled = chatAtEnd(host);
 }
 
-async function pollServerChat(revision){
-  const response = await consoleRequest("events/chat", "GET").catch(() => null);
-  if(revision !== chatEpoch) return;
+function applyChatFeed(response){
   const notice = $("sv_chat_notice");
   if(response?.authorized === false || response?.status === 403 || response?.status === 401){
+    chatCursor = "";
+    chatEvents = [];
+    chatTruncated = false;
     renderServerChat([]);
     notice.textContent = "当前会话无权查看对话与广播";
+  }else if(response?.ok && Array.isArray(response.lines)){
+    if(response.reset === true) chatTruncated = false;
+    if(response.truncated) chatTruncated = true;
+    if(response.reset || chatCursor !== response.cursor){
+      const newest = response.lines.slice().reverse();
+      chatEvents = (response.reset ? newest : newest.concat(chatEvents)).slice(0, CHAT_HISTORY_LIMIT);
+      if(typeof response.cursor === "string") chatCursor = response.cursor;
+      renderServerChat(chatEvents);
+    }
+    notice.textContent = chatTruncated ? "部分较早消息已截断" : "";
   }else if(response?.ok && Array.isArray(response.events)){
-    renderServerChat(response.events);
+    chatEvents = response.events;
+    renderServerChat(chatEvents);
     notice.textContent = "";
   }else{
     if(!chatSnapshot) renderServerChat([]);
     notice.textContent = "无法读取对话与广播，稍后重试";
   }
-  chatTimer = setTimeout(pollServerChat, CHAT_POLL_MS, revision);
+}
+
+const chatStream = createPageStream({
+  channel:"chat", isVisible:() => chatActive, getCursor:() => chatCursor,
+  onMode(state, unauthorized, previous){
+    showPageStreamMode($("sv_chat_stream_mode"), state, unauthorized);
+    if(state === "poll"){
+      if(previous !== "poll") pollServerChat(chatEpoch);
+    }else{
+      ++chatEpoch;
+      clearTimeout(chatTimer);
+    }
+  },
+  onSample:applyChatFeed,
+});
+
+async function pollServerChat(revision){
+  if(!chatActive || chatStream.mode !== "poll" || chatPending) return;
+  chatPending = true;
+  try{
+    const response = await consoleRequest("events/chat", "GET", {
+      incremental:1, ...(chatCursor ? {cursor:chatCursor} : {}),
+    }).catch(() => null);
+    if(revision === chatEpoch && chatStream.mode === "poll") applyChatFeed(response);
+  }finally{
+    chatPending = false;
+    if(chatActive && chatStream.mode === "poll"){
+      chatTimer = setTimeout(pollServerChat, revision === chatEpoch ? CHAT_POLL_MS : 0, chatEpoch);
+    }
+  }
 }
 
 function refreshServerChat(){
   const revision = ++chatEpoch;
   clearTimeout(chatTimer);
-  if(chatActive) pollServerChat(revision);
+  if(chatActive && chatStream.mode === "poll") pollServerChat(revision);
 }
 
 function syncServerChat(){
@@ -4607,7 +4817,12 @@ function syncServerChat(){
     && $("page_server").classList.contains("active") && !$("server_panel_tools").hidden;
   if(active === chatActive) return;
   chatActive = active;
-  refreshServerChat();
+  if(active) chatStream.start();
+  else{
+    chatStream.stop();
+    ++chatEpoch;
+    clearTimeout(chatTimer);
+  }
 }
 
 function bindServerChat(){

@@ -68,6 +68,7 @@ from .core.player_bindings import PlayerBindings
 from .core.workflow import MCWorkflow
 from .core.web_api import McControlWebApi, parse_bool
 from .core.strict_bool import strict_bool
+from .core.stream_feeds import ChatFeed
 from .core.log_watcher import (
     EVENT_ADVANCEMENT,
     EVENT_CHAT,
@@ -547,7 +548,7 @@ class McControlPlugin(Star):
         self._mc_tool_recent: dict[str, float] = {}
         # 最近服务器事件缓存（WebUI 实时动态展示）
         self._recent_events: deque = deque(maxlen=60)
-        self._recent_chat_events: deque = deque(maxlen=50)
+        self._recent_chat_events = ChatFeed()
 
     # ================= 生命周期 =================
 

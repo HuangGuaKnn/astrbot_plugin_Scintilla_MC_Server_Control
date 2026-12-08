@@ -6,6 +6,7 @@ import io
 import os
 import re
 import stat
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -14,6 +15,7 @@ from .command_result import daytime_clock, parse_daytime_reply
 from .log_watcher import run_blocking
 
 TIME_QUERY = "time query daytime"
+DAY_QUERY = "time query day"
 DAYLIGHT_QUERY = "gamerule doDaylightCycle"
 SEED_QUERY = "seed"
 _TIME_RANGES = {"day": (0, 12000), "noon": (6000, 12000),
@@ -40,6 +42,8 @@ _RECENT = ("weather", "difficulty", "default_mode")
 _DAYLIGHT = re.compile(
     r"(?:Gamerule doDaylightCycle is currently set to:\s*|doDaylightCycle\s*=\s*)(true|false)", re.I
 )
+_WORLD_DAY = re.compile(r"(?:(?:the\s+)?time\s+is\s+)?([0-9]{1,10})", re.I)
+_DAYLIGHT_CACHE_SECONDS = 30.0
 _SEED = re.compile(r"Seed:\s*(?:\[(-?[0-9]{1,19})\]|(-?[0-9]{1,19}))", re.I)
 
 _INT_MAX = 2**31 - 1
@@ -54,6 +58,17 @@ class _GameRule:
     integer: bool = False
     min_value: int = 0
     modern_max: int = _INT_MAX
+
+
+_DAYLIGHT_RULE = _GameRule("昼夜循环", "advance_time")
+
+
+@dataclass
+class _WorldClockCache:
+    target: tuple
+    previous: tuple[int | None, int | None] | None = None
+    daylight: dict | None = None
+    expires_at: float = 0.0
 
 
 _COMMON_GAME_RULES = {
@@ -176,6 +191,10 @@ async def _read(plugin, command, rcon=None, *, rule: _GameRule | None = None, sa
         value = _parse_rule_value(command.removeprefix("gamerule "), rule, text)
     elif command == TIME_QUERY:
         value = parse_daytime_reply(text)
+    elif command == DAY_QUERY:
+        match = _WORLD_DAY.fullmatch(text)
+        number = int(match[1]) if match else None
+        value = number if number is not None and number <= _INT_MAX else None
     elif command == DAYLIGHT_QUERY:
         match = _DAYLIGHT.fullmatch(text)
         value = match[1].lower() == "true" if match else None
@@ -334,17 +353,61 @@ def _recent(plugin, rcon) -> dict:
     return values
 
 
+def _world_clock_cache(plugin, rcon) -> _WorldClockCache:
+    target = (rcon, getattr(plugin, "_cfg_gen", lambda: None)(), getattr(plugin, "_rcon_generation", None))
+    cache = getattr(plugin, "_world_clock_cache", None)
+    if cache is None or cache.target != target:
+        cache = plugin._world_clock_cache = _WorldClockCache(target)
+    return cache
+
+
+def _remember_daylight(cache: _WorldClockCache, daylight: dict) -> None:
+    cache.daylight = daylight
+    cache.expires_at = time.monotonic() + _DAYLIGHT_CACHE_SECONDS if daylight["state"] == server_card.STATE_OK else 0.0
+
+
+async def sample_world(plugin) -> dict:
+    """读取推送用的校准点，共用守卫及游戏规则解析。"""
+    async with _lock(plugin):
+        daytime, rcon = await _read(plugin, TIME_QUERY, sample=True)
+        sampled_at = time.time() if daytime["state"] == server_card.STATE_OK else None
+        if rcon is None:
+            return {"daytime": None, "day": None, "daylight_cycle": None, "sampled_at": None,
+                    "daytime_status": daytime, "daylight_status": None}
+
+        # 天数使用完整只读回包。RCON 首帧采样只允许固定查询。
+        day, _ = await _read(plugin, DAY_QUERY, rcon)
+        cache = _world_clock_cache(plugin, rcon)
+        current = daytime["value"], day["value"]
+        daylight = cache.daylight
+        previous = cache.previous
+        # 停走或恢复的观测与缓存矛盾时，在本轮重新回读规则。
+        contradicted = (previous is not None and previous[0] is not None and current[0] is not None
+                        and daylight is not None and daylight["state"] == server_card.STATE_OK
+                        and (current != previous) != daylight["value"])
+        if daylight is None or time.monotonic() >= cache.expires_at or contradicted:
+            caps = plugin._resolve_version_info()
+            daylight, _ = await _read_game_rule(plugin, "doDaylightCycle", _DAYLIGHT_RULE, caps, rcon, sample=True)
+            _remember_daylight(cache, daylight)
+        cache.previous = current
+        return {"daytime": current[0], "day": current[1], "daylight_cycle": daylight["value"],
+                "sampled_at": sampled_at, "daytime_status": daytime, "daylight_status": daylight}
+
+
 async def snapshot(plugin, *, admin: bool, details: bool = False) -> dict:
     async with _lock(plugin):
         caps = plugin._resolve_version_info()
         remote = plugin.is_remote_mode()
         daytime, rcon = await _read(plugin, TIME_QUERY, sample=True)
+        daytime_sampled_at = time.time() if daytime["state"] == server_card.STATE_OK else None
         freeze_reason = _unsupported_reason(caps, "freeze", "on")
         if freeze_reason:
             daylight = _status(server_card.STATE_UNSUPPORTED, freeze_reason)
         else:
             daylight, daylight_rcon = await _read(plugin, DAYLIGHT_QUERY, rcon, sample=True)
             rcon = daylight_rcon if daylight_rcon is not None else rcon
+            if rcon is not None:
+                _remember_daylight(_world_clock_cache(plugin, rcon), daylight)
         recent = dict(_recent(plugin, rcon)) if rcon is not None else {}
         if daytime["state"] == server_card.STATE_OK:
             daytime["clock"] = daytime_clock(daytime["value"])
@@ -360,7 +423,7 @@ async def snapshot(plugin, *, admin: bool, details: bool = False) -> dict:
                     reasons[value] = reason
             disabled[action] = reasons
         result = {"ok": True, "authorized": admin, "remote": remote, "daytime": daytime,
-                  "daylight": daylight, "recent": recent, "disabled": disabled}
+                  "daytime_sampled_at": daytime_sampled_at, "daylight": daylight, "recent": recent, "disabled": disabled}
         if remote:
             return {**result, "info": _remote_info()}
         if not details:

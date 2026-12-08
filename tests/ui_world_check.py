@@ -1,6 +1,7 @@
 """服务器世界页的浏览器契约，支持运行单项供变异使用。"""
 from __future__ import annotations
 
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from urllib.parse import parse_qs, urlsplit
@@ -373,10 +374,64 @@ def test_world_reads_do_not_retry_in_bridge(scenario):
     assert page.frame(url=PAGE_URL).evaluate("window.worldBridgeReads") == ["page/world/status", "page/world/rules"]
 
 
+def test_world_stream_clock(scenario):
+    page = scenario.page
+    start = datetime(2026, 12, 8, tzinfo=timezone.utc)
+    page.clock.install(time=start)
+    page.clock.pause_at(start + timedelta(seconds=1))
+    page.add_init_script(r"""(() => {
+      const fetchOrig = window.fetch.bind(window), encoder = new TextEncoder();
+      window.fetch = (input, options) => {
+        const url = new URL(input, location.href);
+        if (!url.pathname.endsWith('/server/stream') || url.searchParams.get('channel') !== 'world') {
+          return fetchOrig(input, options);
+        }
+        const stream = new ReadableStream({start(controller) { window.worldFeed = controller; }});
+        return Promise.resolve(new Response(stream, {headers:{'Content-Type':'text/event-stream'}}));
+      };
+      window.pushWorld = (daytime, day, daylight_cycle, type = 'world') => window.worldFeed.enqueue(encoder.encode(
+        'event: ' + type + '\ndata: ' + JSON.stringify({daytime, day, daylight_cycle, sampled_at: Date.now() / 1000}) + '\n\n'
+      ));
+      window.pingWorld = () => window.worldFeed.enqueue(encoder.encode(': ping\n\n'));
+    })()""")
+    scenario.open()
+    page.wait_for_function("Boolean(window.worldFeed)")
+    clock = page.locator("#world_daytime")
+    note = page.locator("#world_clock_note")
+    page.evaluate("window.pushWorld(0, 900, true, 'foreign')")
+    page.evaluate("window.pushWorld(0, 128, true)")
+    expect(clock).to_have_text("Day 128 · 06:00")
+    expect(page.locator("#world_clock_mode")).to_have_text("实时校准")
+    page.clock.run_for(15000)
+    page.evaluate("window.pingWorld()")
+    page.clock.run_for(15000)
+    if clock.inner_text() != "Day 128 · 06:36":
+        raise AssertionError("W2 昼夜钟须以 20 tick/s 按游戏时钟推算 30 秒")
+    if "按 20 tick/s 推算" not in note.inner_text() or "30 秒前收到校准" not in note.inner_text():
+        raise AssertionError("W4 世界时间须同时标注推算口径和校准年龄")
+    expect(note).to_have_attribute("title", re.compile("服务端校准时间"))
+
+    page.evaluate("window.pushWorld(23990, 128, true)")
+    expect(clock).to_have_text("Day 128 · 05:59")
+    page.clock.run_for(1000)
+    expect(clock).to_have_text("Day 129 · 06:00")
+
+    page.evaluate("window.pushWorld(6000, 130, false)")
+    expect(clock).to_have_text("Day 130 · 12:00")
+    page.clock.run_for(6000)
+    if clock.inner_text() != "Day 130 · 12:00":
+        raise AssertionError("W3 昼夜循环关闭时世界时钟不得推算")
+    expect(note).to_contain_text("昼夜循环已冻结")
+
+    page.evaluate("window.pushWorld(null, null, null)")
+    expect(clock).to_have_text("—")
+    expect(note).to_be_hidden()
+
+
 CASES = {"settings": test_settings_and_empty, "weather": test_weather,
          "permission": test_permissions_remote_and_layout, "lifecycle": test_tab_memory_and_visibility,
          "gamerules": test_compact_settings_and_game_rules, "advanced_gamerules": test_advanced_game_rules,
-         "bridge_timeout": test_world_reads_do_not_retry_in_bridge}
+         "bridge_timeout": test_world_reads_do_not_retry_in_bridge, "clock": test_world_stream_clock}
 
 
 def main():
