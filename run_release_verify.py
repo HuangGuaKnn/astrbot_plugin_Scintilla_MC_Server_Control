@@ -200,6 +200,25 @@ def _is_internal_doc(p: str) -> bool:
             or name.endswith(".diff") or "实施单" in name)
 
 
+#: 仓库根下「给协作者看、不给用户看」的文件。目前只有 `AGENTS.md`
+#: （目录地图 / 红线 / 验证命令 / 坑表）。纯靠 `.gitattributes` 挡，没有判据就会悄悄回潮 ——
+#: v0.27.0 的包里就真的带了它，整整几个版本没人发现（2026-12-12 补）。
+INTERNAL_ROOT_FILES = ("AGENTS.md",)
+
+
+def _leaked_in_archive(files: list[str]) -> list[str]:
+    """发布包里**不该出现**的文件（空清单 = 干净）。
+
+    抽成纯函数是为了让判据能直接喂一份合成名单 —— 只对着真实归档断言的话，
+    「这条规则被删掉了」和「这次恰好没违规」看起来一模一样（改坏不变红）。
+    """
+    return [n for n in files
+            if n.startswith("tests/")
+            or (n.startswith("run_") and n.endswith(".py"))
+            or _is_internal_doc(n)
+            or n in INTERNAL_ROOT_FILES]
+
+
 # ================= 未跟踪的取证产物（v0.24.8 · 第六轮复核 B9） =================
 #
 # 为什么单开一条判据，而不是把下面那条 `[NOTE]` 升级成失败：
@@ -448,8 +467,7 @@ def check_export_ignore(strict: bool = False) -> list:
     # 于是那句「实测共 82 个文件」是假的 —— 真值 71 个。数字假了，底下所有基于
     # 这份名单的断言（漏挡了谁、必须留的还在不在）就都不可信。
     files = [n for n in names if n not in dirs]
-    leaked = [n for n in files if n.startswith("tests/")
-              or (n.startswith("run_") and n.endswith(".py")) or _is_internal_doc(n)]
+    leaked = _leaked_in_archive(files)
     # 第八轮（GPT 第七轮复核 B9）：**已跟踪**的取证产物也要挡 —— 未跟踪那条判据看不见它们
     arch_forensics = check_archive_forensics(files)
     must_keep = ["__init__.py", "main.py", "metadata.yaml", "_conf_schema.json", "requirements.txt",

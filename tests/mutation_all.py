@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SUITES = ("v0247_round2", "v0248", "v0249", "v0260", "v0270", "v0300", "v0310", "v0400", "v0410", "v0420",
           "v0440", "v0450", "v0460", "v0470", "closeout", "v0490", "v0500", "v0261_fixes", "v0510",
           "v0520_stream", "v0520_stream_ui", "v0520_theme", "v0530_stream", "v0530_feeds", "v0530_world",
-          "v0530_stream_ui", "v0540_review")
+          "v0530_stream_ui", "v0540_review", "v0550_packaging")
 SPECIAL_CHECKS = {"v0330-checks": "v0.33.0", "v0340-checks": "v0.34.0", "v0390-runner": "v0.39.0 流水线"}
 VERDICTS = ("KILLED", "SURVIVED", "INVALID")
 LOCK_PATH = "tests/.mutation.lock"
