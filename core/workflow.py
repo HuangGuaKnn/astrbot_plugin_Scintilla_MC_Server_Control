@@ -1138,7 +1138,8 @@ class MCWorkflow:
                 # 其余所有命令（give、tp、模组命令、未知自定义命令等）只要结果未知，
                 # 一律视为可能有副作用：单列 unknown 并立刻停止后续命令，绝不标 retry_safe。
                 if res.status == "unknown":
-                    if not (is_idempotent_command(cmd) or is_silent_command(cmd)):
+                    # 仅空回包能走下方的幂等兜底。混合或残缺的非空回包不提供重试证据。
+                    if out_s or not (is_idempotent_command(cmd) or is_silent_command(cmd)):
                         self._unknown_and_skip(reports, commands, idx, cmd, res.reason)
                         break
                 ok = res.status == "success"

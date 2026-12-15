@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 import unittest
@@ -14,6 +15,7 @@ from test_v0260_player_admin import ADMIN, FakePlugin, call
 from astrbot_plugin_Scintilla_MC_Server_Control.core import player_admin, world_admin
 from astrbot_plugin_Scintilla_MC_Server_Control.core.rcon import RconError
 from astrbot_plugin_Scintilla_MC_Server_Control.core.version_caps import resolve_version_info
+from astrbot_plugin_Scintilla_MC_Server_Control.main import McControlPlugin
 
 
 class WorldPlugin(FakePlugin):
@@ -27,6 +29,13 @@ class WorldPlugin(FakePlugin):
 
     def is_remote_mode(self):
         return self.remote
+
+
+class GuardedWorld(WorldPlugin):
+    """旧版世界管理必须经过插件真实的版本限制。"""
+    logger = logging.getLogger("world-matrix")
+    _guard_command_for_version = McControlPlugin._guard_command_for_version
+    _preflatten_block_reason = McControlPlugin._preflatten_block_reason
 
 
 async def post(plugin, action, value, **body):
@@ -55,6 +64,52 @@ class WorldCheck(unittest.IsolatedAsyncioTestCase):
 
     def sent(self, plugin):
         return [event[1] for event in plugin.events if event[0] == "send"]
+
+    async def test_legacy_fixed_templates(self):
+        for version in ("1.7.10", "1.8.9", "1.9.4", "1.12.2"):
+            with self.subTest(version=version):
+                p = GuardedWorld({
+                    "difficulty hard": "Set game difficulty to Hard",
+                    "defaultgamemode creative": "The world's default game mode is now Creative Mode",
+                    "gamerule keepInventory": "keepInventory = true",
+                    "gamerule keepInventory true": "Game rule has been updated",
+                    "gamerule doDaylightCycle": "doDaylightCycle = false",
+                    "gamerule doDaylightCycle false": "Game rule doDaylightCycle has been updated to false",
+                }, version=version)
+                for action, value in (("difficulty", "hard"), ("default_mode", "creative"),
+                                      ("freeze", "on"), ("gamerule", "true")):
+                    extra = {"rule": "keepInventory"} if action == "gamerule" else {}
+                    _, result = await confirm_post(p, action, value, **extra)
+                    self.assertTrue(result["ok"], "L1 旧版固定世界模板应可执行")
+                    self.assertEqual(result["confirmed"], action in ("freeze", "gamerule"))
+                _, rejected = await post(p, "gamerule", "1", rule="playersSleepingPercentage", preview=True)
+                self.assertEqual(rejected["state"], "unsupported")
+                self.assertNotIn("gamerule playersSleepingPercentage 1", self.sent(p))
+
+    async def test_legacy_template_scope(self):
+        p = GuardedWorld(version="1.7.10")
+        guard = p._guard_command_for_version
+        for command in ("difficulty hard", "defaultgamemode creative", "gamerule keepInventory true"):
+            for source in ("mc_execute_command", "web_player_admin", "web_world_probe"):
+                self.assertTrue(guard(command, source=source), "L2 世界模板不可放宽通用命令限制")
+        for cmd in ("gamerule keepInventory true extra", "gamerule randomTickSpeed 3",
+                    "gamerule showDeathMessages", "gamerule unknown", "defaultgamemode spectator",
+                    "gamerule keepInventory true\nlist", "difficulty hard extra", "gamerule keepInventory 1"):
+            self.assertTrue(guard(cmd, source="web_world_admin"), "L3 旧版世界模板须逐名逐值验证")
+        p.end_mode = "sentinel"
+        p.probe_command = "gamerule keepInventory true"
+        reply = await world_admin._send(p, "weather rain")
+        self.assertTrue(reply.blocked, "L4 探针不属于世界模板")
+        self.assertEqual(self.sent(p), [])
+
+    async def test_policy_blocks_preview(self):
+        p = WorldPlugin()
+        p.block.add("difficulty hard")
+        _, preview = await post(p, "difficulty", "hard", preview=True)
+        self.assertFalse(preview["ok"], "L5 被限制的世界命令不能通过预览")
+        self.assertNotIn("preview_token", preview)
+        self.assertEqual(preview["state_label"], "插件限制")
+        self.assertEqual(self.sent(p), [])
 
     async def test_w1_time_checks_returned_tick_range(self):
         for ticks, state, confirmed in ((0, "ok", True), (11999, "ok", True), (12000, "unrecognized", False)):
@@ -123,6 +178,35 @@ class WorldCheck(unittest.IsolatedAsyncioTestCase):
                                  "W4 冻结时间必须查询规则并核对结果")
                 self.assertEqual((code, result["state"], result["confirmed"]),
                                  (200, "ok" if should_confirm else "unrecognized", should_confirm))
+
+    async def test_freeze_12111_uses_exact_rule_and_readback(self):
+        name = "minecraft:advance_time"
+        query = f"gamerule {name}"
+        for choice, desired in (("on", "false"), ("off", "true")):
+            for response_name in (name, "advance_time"):
+                cmd = f"{query} {desired}"
+                plugin = WorldPlugin({
+                    cmd: f"Gamerule {response_name} is now set to: {desired}",
+                    query: f"Gamerule {response_name} is currently set to: {desired}",
+                    "time query daytime": "The time is 123", "time query day": "The time is 2",
+                }, version="1.21.11")
+                _, preview = await post(plugin, "freeze", choice, preview=True)
+                self.assertEqual(preview.get("command"), cmd, "M1 预览须按新版时间流逝规则反转冻结值")
+                self.assertEqual(self.sent(plugin), [])
+                code, response = await post(plugin, "freeze", choice, expected_command=cmd,
+                                            preview_token=preview["preview_token"])
+                self.assertEqual((code, response["confirmed"], response["ok"]), (200, True, True))
+                self.assertEqual(self.sent(plugin), [cmd, query])
+                self.assertIs(response["readback"]["value"], desired == "true")
+                sample = await world_admin.sample_world(plugin)
+                self.assertIs(sample["daylight_cycle"], desired == "true")
+        for ack_name, actual in (("doDaylightCycle", "false"), ("advance_time", "true")):
+            plugin = WorldPlugin({
+                query + " false": f"Gamerule {ack_name} is now set to: false",
+                query: f"Gamerule advance_time is currently set to: {actual}",
+            }, version="1.21.11")
+            _, result = await confirm_post(plugin, "freeze", "on")
+            self.assertFalse(result["ok"] or result["confirmed"], "M2 回执和回读必须同时匹配新版规则")
 
     async def test_w6_permission_gate(self):
         plugin = WorldPlugin({"time query daytime": "The time is 1000", "gamerule doDaylightCycle": "doDaylightCycle = true"})

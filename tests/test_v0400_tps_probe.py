@@ -91,6 +91,16 @@ class TpsChecks(unittest.IsolatedAsyncioTestCase):
                 for node in ast.walk(body)
             ), f"TPS1 {entry} 必须调用 {callee}")
 
+    def test_legacy_forge_overall(self):
+        # 1.7.10 和 1.12.2 的 RCON 把各维度连在一起，Overall 后还有空格。
+        dimension = "Dim  0 (overworld) : Mean tick time: 4.969 ms. Mean TPS: 20.000"
+        for gap in (" ", "\t"):
+            raw = dimension + f"Overall{gap}: Mean tick time: 5.639 ms. Mean TPS: 19.500"
+            self.assertEqual(parse_tps_output("forge tps", raw), {"tps_1m": 19.5, "mspt": 5.639},
+                             "F1 旧 Forge 拼接回包必须读取带空格的总计")
+            self.assertEqual(parse_tps_output("forge tps", raw.replace("Overall", "NotOverall")), {})
+        self.assertEqual(parse_tps_output("forge tps", dimension), {})
+
     def test_forge_overall(self):
         raw = FORGE["forge tps"]
         self.assertEqual(parse_tps_output("forge tps", raw), {"tps_1m": 20.0, "mspt": 7.032},

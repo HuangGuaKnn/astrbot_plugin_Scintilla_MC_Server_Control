@@ -22,7 +22,7 @@
 
 | 页面 | 内容 |
 |---|---|
-| [界面效果](https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/docs/gallery.md) | 六个功能页 + 设置页各分组的实机截图（深浅两套主题） |
+| [界面效果](https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/docs/gallery.md) | 七个页签 + 服务器子页 + 设置页各分组的实机截图（深浅两套主题） |
 | [配置详解](https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/docs/configure.md) | 全部 10 组、103 项配置逐项说明与默认值 |
 | [使用指南](https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/docs/usage.md) | 从开 RCON 到自然语言下任务的完整流程、两种部署形态对比 |
 | [版本支持](https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/docs/compatibility.md) | 各 Minecraft 版本的**实测支持矩阵**：逐版本结论、语法分水岭、未实测区与已知边界 |
@@ -31,11 +31,11 @@
 
 ## 界面预览
 
-[![概览页](https://cdn.jsdelivr.net/gh/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control@main/docs/images/overview-dark.png?v=20261005b)](https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/docs/gallery.md)
+[![概览页](https://cdn.jsdelivr.net/gh/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control@main/docs/images/overview-dark.png?v=20261215)](https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/docs/gallery.md)
 
-[![服务器页](https://cdn.jsdelivr.net/gh/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control@main/docs/images/server-dark.png?v=20261005b)](https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/docs/gallery.md)
+[![服务器页](https://cdn.jsdelivr.net/gh/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control@main/docs/images/server-dark.png?v=20261215)](https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/docs/gallery.md)
 
-> 更多界面（知识库 / 工作流 / 提示词 / 设置页十个分组）见 [界面效果](https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/docs/gallery.md)。
+> 更多界面（终端 / 知识库 / 工作流 / 提示词 / 设置页六个分组）见 [界面效果](https://github.com/HuangGuaKnn/astrbot_plugin_Scintilla_MC_Server_Control/blob/main/docs/gallery.md)。
 
 ---
 
@@ -97,7 +97,7 @@
 
 ## 安装
 
-v0.26.1 需要 **AstrBot 4.26.0 或更新版本**。正在使用较早版本的 AstrBot 时，请先升级 AstrBot 再安装插件。
+v0.28.0 需要 **AstrBot 4.26.0 或更新版本**。正在使用较早版本的 AstrBot 时，请先升级 AstrBot 再安装插件。
 
 ### 方式一：AstrBot 应用市场（推荐）
 

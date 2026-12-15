@@ -282,7 +282,10 @@ class CloseoutChecks(unittest.IsolatedAsyncioTestCase):
         _, difficulty = await call(plugin, "POST", "action", group="world",
                                    body={"action": "difficulty", "value": "hard", "preview": True})
         self.assertNotIn("warning", difficulty)
-        self.assertEqual(plugin.events, [])
+        self.assertEqual(plugin.events, [
+            ("guard", "defaultgamemode creative", "web_world_admin"),
+            ("guard", "difficulty hard", "web_world_admin"),
+        ], "F7 两项预览都应校验版本限制，且不向服务端发命令")
 
 
 class PackageChecks(unittest.TestCase):

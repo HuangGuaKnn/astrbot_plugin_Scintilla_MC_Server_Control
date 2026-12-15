@@ -8,9 +8,34 @@ from unittest.mock import AsyncMock, patch
 import _paths  # noqa: F401 - 初始化 Windows 控制台编码。
 from test_v0450_world import WorldPlugin, world_admin
 from astrbot_plugin_Scintilla_MC_Server_Control.core.rcon import AsyncRcon
+from astrbot_plugin_Scintilla_MC_Server_Control.core import server_card
+from astrbot_plugin_Scintilla_MC_Server_Control.core.command_result import parse_daytime_reply
 
 
 class WorldClockChecks(unittest.IsolatedAsyncioTestCase):
+    async def test_cumulative_time_189(self):
+        for ticks in (23999, 24000, 25000, 49000, 1000000, 2147483646):
+            raw = f"Time is {ticks}"
+            p = WorldPlugin({"time query daytime": raw, "gamerule doDaylightCycle": "doDaylightCycle = true"},
+                            version="1.8.9")
+            snap = await world_admin.snapshot(p, admin=True)
+            stream = await world_admin.sample_world(p)
+            expected = divmod(ticks, 24000)
+            self.assertEqual((snap["day"], snap["daytime"]["value"]), expected,
+                             "C1 1.8.9 从累计时间读出天数和日内时间")
+            self.assertEqual((stream["day"], stream["daytime"]), expected)
+            self.assertEqual(snap["daytime"]["raw"], raw)
+            self.assertNotIn(("send", "time query day"), p.events)
+            card = await server_card.sample_with(p, p)
+            field = next(f for f in card["fields"] if f["key"] == "daytime")
+            self.assertEqual(field.get("ticks"), expected[1], "C2 服务器卡同步换算累计时间")
+            self.assertEqual(field["value"], snap["daytime"]["clock"])
+            self.assertEqual(parse_daytime_reply(raw, mc=(1, 8, 9)), expected[1])
+        for mc in (None, (1, 7, 10), (1, 9, 4), (1, 21, 11)):
+            self.assertIsNone(parse_daytime_reply("Time is 25000", mc=mc), "C1 其他版本仍拒绝越界时间")
+        for raw in ("-1", "Time is -2", "Time is 2147483648", "Time is 25000 ticks", "Usage: /time"):
+            self.assertIsNone(parse_daytime_reply(raw, mc=(1, 8, 9)))
+
     async def test_world_day_uses_the_complete_read_path(self):
         replies = {"time query daytime": "The time is 0", "time query day": "The time is 128",
                    "gamerule doDaylightCycle": "doDaylightCycle = true"}

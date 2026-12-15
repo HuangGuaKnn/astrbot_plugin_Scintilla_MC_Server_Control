@@ -63,6 +63,7 @@ from pathlib import Path
 from .command_result import (
     classify_command_output,
     daytime_clock,
+    is_legacy_query_usage,
     is_unknown_command_output,
     parse_daytime_reply,
 )
@@ -229,6 +230,8 @@ def judge_reply(command: str, raw: str, *, parsed: bool, error: str = "") -> tup
     if parsed:
         return STATE_OK, ""
     text = strip_color_codes(raw).strip()
+    if text and is_legacy_query_usage(command, text):
+        return STATE_UNSUPPORTED, "服务端返回了该查询的用法，当前写法不受支持"
     if text and looks_like_usage_reply(text):
         return STATE_UNSUPPORTED, "服务端回的是用法文本 —— 这条子命令在该世代不存在"
     if text and is_unknown_command_output(text):
@@ -332,9 +335,16 @@ async def _probe_online(rcon) -> dict:
     return _field("online", state, "—", note=note, raw=raw)
 
 
-async def _probe_daytime(rcon) -> dict:
+async def _probe_daytime(rcon, plugin=None) -> dict:
     raw, err, _, boundary = await _probe(rcon, "time query daytime")
     ticks = parse_daytime_reply(raw) if not err else None
+    # 当日范围内的值在所有版本都相同。仅在严格解析失败时再检查累计口径。
+    if ticks is None and raw and not err and hasattr(plugin, "_resolve_version_info"):
+        try:
+            mc = plugin._resolve_version_info().mc
+        except Exception:
+            mc = None
+        ticks = parse_daytime_reply(raw, mc=mc)
     if ticks is not None:
         note = f"{ticks} tick（0 tick = 清晨 06:00）"
         extra = {"ticks": ticks}
@@ -679,7 +689,7 @@ async def sample_with(rcon, plugin, *, daytime=_PROBE_DAYTIME) -> dict:
         return build_payload(_unreachable_fields("RCON 未连接") + [version], rcon_connected=False)
     fields = [await _probe_online(rcon)]
     if daytime is _PROBE_DAYTIME:
-        daytime = await _probe_daytime(rcon)
+        daytime = await _probe_daytime(rcon, plugin)
     if daytime is not None:
         fields.append(daytime)
     fields.append(_tps_field(await probe_tps(plugin, rcon, sample=True)))

@@ -106,8 +106,8 @@ def part_two() -> None:
 def part_three() -> None:
     print("\n---- 三、渲染：拿不到时不许出现 tick 数字，而且要说明原因 ----")
     line_none = format_daytime_line(None)
-    check("★拿不到时说明「该版本不支持 time query（1.13+）」",
-          "不支持" in line_none and "1.13" in line_none, line_none)
+    check("★拿不到时说明可能不支持查询，不能误称 1.13 才能查时间",
+          "不支持" in line_none and "time query" in line_none and "1.13" not in line_none, line_none)
     check("★拿不到时**不出现**「/time」用法文本（那正是真机踩到的样子）",
           "/time" not in line_none, line_none)
     line_1000 = format_daytime_line(1000)

@@ -49,6 +49,8 @@ _LEGACY_DATA_DIR = "legacy_items"
 #: 「表里写什么就发什么」的旧行为 —— 那条路上 water / charcoal / oak_fence_gate 这类
 #: 名字照样会生成命令，然后被服务端当场打回。
 _LEGACY_REGISTRY_DIR = "legacy_registry"
+# 这些版本共享 1.12.2 的翻译与变体表，但不能共享它的可发放物品清单。
+_EXACT_LEGACY_REGISTRIES = {(1, 8, 9), (1, 9, 4)}
 
 #: v0.24.2（GPT 全面复核 F09）：完整性只能由**完整来源**证明，不能由「有几个 namespace 条目」
 #: 推断 —— 旧判据是「只要有一个 minecraft: 键就跳过原版核」，某个 mod 自带一个 minecraft:
@@ -371,11 +373,15 @@ class ItemDictionary:
         except Exception as exc:                                      # noqa: BLE001
             self.legacy_registry_diag = f"{path.name} 读不动（{exc}）→ 本次**不做**成员过滤"
             return None
-        items = (data or {}).get("items")
+        if not isinstance(data, dict) or data.get("mc") != gen:
+            self.legacy_registry_diag = f"{path.name} 快照结构或版本不符"
+            return None
+        items = data.get("items")
         if not isinstance(items, dict) or not items:
             self.legacy_registry_diag = f"{path.name} 里没有 items 表（结构不符）→ 本次**不做**成员过滤"
             return None
-        src_jar = ((data.get("source") or {}).get("jar")) or "?"
+        source = data.get("source")
+        src_jar = source.get("jar", "?") if isinstance(source, dict) else "?"
         self.legacy_registry_diag = ("注册表快照命中：" + path.name
                                      + f"（Item {len(items)} 枚，来源 jar {src_jar}）")
         return data
@@ -652,7 +658,8 @@ class ItemDictionary:
                 table = json.loads(path.read_text(encoding="utf-8"))
             except Exception:
                 continue
-            self.legacy_generation = str(table.get("mc") or path.stem)
+            exact = mc in _EXACT_LEGACY_REGISTRIES
+            self.legacy_generation = ".".join(map(str, mc)) if exact else str(table.get("mc") or path.stem)
             self.legacy_variants = dict(table.get("variants") or {})
             self.legacy_bridge = dict(table.get("bridge") or {})
             # 数据卫生（v0.24.3 · N04）：旧表（尤其 1.7.10）的展示名整批带 CRLF 残留
@@ -666,6 +673,13 @@ class ItemDictionary:
                                     "→ 拒绝按成功处理")
                 continue
             self._apply_legacy_registry_filter()
+            if exact and not self.legacy_item_registry:
+                # 不能由下方的「表兜底」重新引入此版本尚不存在的物品。
+                self.legacy_diag = f"{self.legacy_generation} 缺少匹配的物品注册表，已停用旧版映射"
+                self.legacy_generation = ""
+                self.legacy_bridge.clear()
+                self.legacy_variants.clear()
+                return False
             self._parse_preflatten_lang(text, self.legacy_bridge)
 
             # 表兜底：jar 里没有 lang（或键不全）时，用内置表把条目补齐

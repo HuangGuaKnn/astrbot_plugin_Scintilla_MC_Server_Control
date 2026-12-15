@@ -10,7 +10,10 @@ import sys
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _paths import PLUGIN_DIR  # noqa: E402
+
+sys.path.insert(0, str(PLUGIN_DIR))
 
 import run_release_verify as RV  # noqa: E402
 

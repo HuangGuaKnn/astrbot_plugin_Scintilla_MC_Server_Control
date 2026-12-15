@@ -156,8 +156,7 @@ class ReviewChecks(unittest.IsolatedAsyncioTestCase):
             data = await world_admin.snapshot(modern, admin=True)
             self.assertEqual((data["day"], data["daylight"].get("name"), data["daylight"]["value"]),
                              (13, "minecraft:advance_time", daylight), "C1 状态接口须回读新版昼夜规则")
-            self.assertEqual(set(data["disabled"]["freeze"]), {"on", "off"})
-            self.assertIn("minecraft:advance_time", data["disabled"]["freeze"]["on"])
+            self.assertEqual(data["disabled"]["freeze"], {}, "可读的新版规则允许冻结和恢复")
             self.assertEqual([event[1] for event in modern.events if event[0] == "send"],
                              ["time query daytime", "time query day", command])
 

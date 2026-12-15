@@ -105,9 +105,9 @@ with sync_playwright() as pw:
 
     for backend in ("dark", "light"):
         print(f"===== 后端存档 = {backend}（系统偏好=浅色）=====")
-        hostf = PLUGIN / "_t_host.html"
-        hostf.write_text(HOST.replace("{url}", PAGE), encoding="utf-8")
         pg = ctx.new_page()
+        pg.route(f"{BASE}/_t_host.html", lambda r: r.fulfill(
+            content_type="text/html; charset=utf-8", body=HOST.replace("{url}", PAGE)))
         pg.add_init_script(RECV)
         pg.add_init_script(f"window.__backendTheme = {json.dumps(backend)}; window.__readyDelay = 600;")
         pg.route("**/bridge-sdk.js", lambda r: r.fulfill(
@@ -137,7 +137,6 @@ with sync_playwright() as pw:
         print(f"  → 可见期间的主题变化次数（=用户能看到的闪）: {flash}")
         print(f"  → 最终主题: {seq[-1][1] if seq else '无'}")
         print()
-        hostf.unlink(missing_ok=True)
 
     b.close()
 

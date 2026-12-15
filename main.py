@@ -67,6 +67,7 @@ from .core.mod_fingerprint import compute_server_identity
 from .core.player_bindings import PlayerBindings
 from .core.workflow import MCWorkflow
 from .core.web_api import McControlWebApi, parse_bool
+from .core.world_admin import is_legacy_world_template
 from .core.strict_bool import strict_bool
 from .core.stream_feeds import ChatFeed
 from .core.log_watcher import (
@@ -2916,10 +2917,8 @@ class McControlPlugin(Star):
         try:
             rcon = await self._get_rcon()
             players = (await rcon.command("list")).strip()
-            # v0.24.8（2026-10-21 真机 · 1.7.10-forge）：`time query` 是 1.13+ 才有的子命令，
-            # 1.7.10 回的是用法文本 `/time <set|add> <value>` —— 直接拼出来会让状态里
-            # 多一行「像服务器抽风」的文字。现在解析不成 tick 就如实说「该版本不支持」。
-            ticks = parse_daytime_reply(await rcon.command("time query daytime"))
+            # 1.7.10 返回用法，1.8.9 返回累计值。与世界页共用版本化解析。
+            ticks = parse_daytime_reply(await rcon.command("time query daytime"), mc=self._server_mc_cached())
             return f"{players}\n{format_daytime_line(ticks)}"
         except RconError as e:
             return f"查询失败：{e}"
@@ -3907,12 +3906,12 @@ class McControlPlugin(Star):
         抽成独立函数的理由：``latest.log`` 与**归档日志**（``*.log.gz``）要用
         同一套判据解析 —— 两处各写一份正则，迟早会漂移。
         """
-        m = re.search(r"Forge mod loading, version ([\w.\-]+), for MC ([\d.]+)", head)
+        m = re.search(r"\b(NeoForge|Forge) mod loading, version ([\w.\-]+), for MC ([\d.]+)", head)
         if m:
-            return f"MC {m.group(2)} · Forge {m.group(1)}"
-        m = re.search(r"Loading Minecraft ([\d.]+) with Forge ([\w.\-]+)", head)
+            return f"MC {m[3]} · {m[1]} {m[2]}"
+        m = re.search(r"Loading Minecraft ([\d.]+) with (NeoForge|Forge) ([\w.\-]+)", head)
         if m:
-            return f"MC {m.group(1)} · Forge {m.group(2)}"
+            return f"MC {m[1]} · {m[2]} {m[3]}"
         m = re.search(r"Starting minecraft server version ([\d.]+)", head)
         if m:
             return f"MC {m.group(1)}"
@@ -4185,7 +4184,7 @@ class McControlPlugin(Star):
             )
         return legacy_plan_give(d, player, item, count=count, damage=damage, nbt=nbt)
 
-    def _preflatten_block_reason(self, command: str, validated_item: bool = False) -> str:
+    def _preflatten_block_reason(self, command: str, validated_item: bool = False, *, world_action: bool = False) -> str:
         """已知服务端 < 1.13 时，该命令能否**执行**？返回拒绝原因或空串（v0.23.2）。
 
         ``validated_item=True``：命令由 B5 生成器产出（域内数据值已校验）→ 放行物品类。
@@ -4202,6 +4201,8 @@ class McControlPlugin(Star):
         except Exception:  # noqa: BLE001
             return ""      # 版本解析异常不得阻断主流程
         if info.mc is None or tuple(info.mc) >= ITEM_PREFLATTEN_CUTOVER:
+            return ""
+        if world_action and is_legacy_world_template(command, info):
             return ""
         return preflatten_block_reason(command, validated_item=validated_item)
 
@@ -4233,7 +4234,10 @@ class McControlPlugin(Star):
         if manual:
             return ""
         try:
-            reason = self._preflatten_block_reason(command, validated_item=validated_item)
+            if source == "web_world_admin":
+                reason = self._preflatten_block_reason(command, world_action=True)
+            else:
+                reason = self._preflatten_block_reason(command, validated_item=validated_item)
         except Exception as e:  # noqa: BLE001
             self.logger.warning("版本能力守门异常（按放行处理）: %s", e)
             return ""

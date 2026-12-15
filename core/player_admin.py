@@ -245,6 +245,14 @@ def _guard(plugin, command: str, *, source="web_player_admin") -> str:
     return plugin._guard_command_for_version(command, source=source)
 
 
+def _guard_probe(plugin, rcon, *, source):
+    # 非空探针由用户配置，不享有世界页固定指令的版本特例。
+    probe = getattr(rcon, "probe_command", "")
+    if not probe or getattr(rcon, "end_mode", "") != "sentinel":
+        return ""
+    return _guard(plugin, probe, source="web_world_probe" if source == "web_world_admin" else source)
+
+
 async def _send(
     plugin, command: str, rcon=None, *, source="web_player_admin", sample=False, target_is_current=None,
 ) -> _Reply:
@@ -258,9 +266,8 @@ async def _send(
             rcon = await plugin._get_rcon()
         sampler = getattr(rcon, "sample", None) if sample else None
         # 默认空哨兵是 RCON 帧的结束标记。配置了非空命令时同样过版本守卫。
-        probe = getattr(rcon, "probe_command", "")
-        if sampler is None and getattr(rcon, "end_mode", "") == "sentinel" and probe:
-            blocked = _guard(plugin, probe, source=source)
+        if sampler is None:
+            blocked = _guard_probe(plugin, rcon, source=source)
             if blocked:
                 return _Reply(blocked=blocked)
         if target_is_current is not None and isinstance(rcon, AsyncRcon):
@@ -1037,6 +1044,33 @@ def _verify_ban_readback(plugin, readback: dict) -> None:
     _verify_glued_roster(readback, records)
 
 
+async def _read_after_kick(plugin, rcon, player: str, target_is_current) -> dict:
+    """服务端可先回 Kicked 再移除玩家。只复查完整名单，绝不重发踢出。"""
+    connected_at = getattr(rcon, "_connected_at", None)
+
+    def same_connection():
+        # 同一 AsyncRcon 也可能在 list 前自动重连。新连接的空名单不能证明旧操作。
+        return ((target_is_current is None or target_is_current())
+                and getattr(rcon, "_connected_at", None) == connected_at)
+
+    for delay in (0, 0.06, 0.12):
+        if delay:
+            await asyncio.sleep(delay)
+        try:
+            roster = await _read_roster(plugin, "list", rcon, target_is_current=same_connection)
+        except RconError:
+            return {"command": "list", "players": [], "boundary_confirmed": False,
+                    **_status(server_card.STATE_UNRECOGNIZED, "踢出后连接或目标已变化，请刷新名单", "")}
+        if roster["state"] not in (server_card.STATE_OK, server_card.STATE_EMPTY):
+            break
+        if roster.get("boundary_confirmed") is not True:
+            roster.update(_status(server_card.STATE_UNRECOGNIZED, "名单响应边界未确认", roster["raw"]))
+            break
+        if not any(name.casefold() == player.casefold() for name in roster["players"]):
+            break
+    return roster
+
+
 async def _apply_action(plugin, result: dict, rcon=None, *, target_is_current=None) -> None:
     command = result["command"]
     reply = await _send(plugin, command, rcon, target_is_current=target_is_current)
@@ -1053,7 +1087,11 @@ async def _apply_action(plugin, result: dict, rcon=None, *, target_is_current=No
         return
 
     result["raw"] = reply.raw
-    readback = await _read_roster(plugin, _READBACK_COMMAND[action], reply.rcon)
+    incomplete_kick = action == "kick" and reply.verdict.boundary_confirmed is not True
+    if action == "kick" and reply.verdict.ok and not incomplete_kick:
+        readback = await _read_after_kick(plugin, reply.rcon, result["player"], target_is_current)
+    else:
+        readback = await _read_roster(plugin, _READBACK_COMMAND[action], reply.rcon)
     result["readback"] = readback
     if not reply.verdict.ok:
         state, note = server_card.judge_reply(command, reply.raw, parsed=False)
@@ -1062,6 +1100,9 @@ async def _apply_action(plugin, result: dict, rcon=None, *, target_is_current=No
         result.update(_status(state, note, reply.raw))
         return
 
+    if incomplete_kick:
+        result.update(_status(server_card.STATE_UNRECOGNIZED, "已发出但未确认：踢出回执边界未确认", reply.raw))
+        return
     if action in ("ban", "unban") or action in _IP_ACTIONS:
         _verify_ban_readback(plugin, readback)
     if readback["state"] not in (server_card.STATE_OK, server_card.STATE_EMPTY):

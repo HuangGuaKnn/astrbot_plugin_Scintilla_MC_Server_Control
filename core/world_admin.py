@@ -11,12 +11,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import player_admin, server_card
-from .command_result import daytime_clock, parse_daytime_reply
+from .command_result import daytime_clock, parse_daytime_sample
 from .log_watcher import run_blocking
 
 TIME_QUERY = "time query daytime"
 DAY_QUERY = "time query day"
-DAYLIGHT_QUERY = "gamerule doDaylightCycle"
 SEED_QUERY = "seed"
 _TIME_RANGES = {"day": (0, 12000), "noon": (6000, 12000),
                 "night": (12000, 18000), "midnight": (18000, 24000)}
@@ -32,16 +31,12 @@ _ACTIONS = {
     "weather": ("weather", _WEATHER),
     "difficulty": ("difficulty", _DIFFICULTIES),
     "default_mode": ("defaultgamemode", _MODES),
-    "freeze": (DAYLIGHT_QUERY, {"on": "false", "off": "true"}),
+    "freeze": (None, ("on", "off")),  # 走版本化的游戏规则路径
 }
-_READBACK = {"time": TIME_QUERY, "freeze": DAYLIGHT_QUERY}
 CONFIRM_ACTIONS = frozenset(("difficulty", "default_mode", "freeze", "gamerule"))
 _GAME_RULE_READ_TIMEOUT = 10.0
 _DEFAULT_MODE_WARNING = "启用强制游戏模式（force-gamemode=true）时，也会立即切换在线玩家的游戏模式。"
 _RECENT = ("weather", "difficulty", "default_mode")
-_DAYLIGHT = re.compile(
-    r"(?:Gamerule doDaylightCycle is currently set to:\s*|doDaylightCycle\s*=\s*)(true|false)", re.I
-)
 _WORLD_DAY = re.compile(r"(?:(?:the\s+)?time\s+is\s+)?([0-9]{1,10})", re.I)
 _DAYLIGHT_CACHE_SECONDS = 30.0
 _SEED = re.compile(r"Seed:\s*(?:\[(-?[0-9]{1,19})\]|(-?[0-9]{1,19}))", re.I)
@@ -113,14 +108,15 @@ _GAME_RULE_GROUPS = {"common": _COMMON_GAME_RULES, "advanced": _ADVANCED_GAME_RU
 _GAME_RULES = _COMMON_GAME_RULES | _ADVANCED_GAME_RULES
 
 
-def build_command(action, value) -> str:
+def _fixed_command(action, value) -> str | None:
+    """校验快捷操作。游戏规则的命令需要等到规则名确定后再生成。"""
     if not isinstance(action, str) or action not in _ACTIONS:
         raise ValueError("不支持的世界操作")
     prefix, choices = _ACTIONS[action]
     if not isinstance(value, str) or value not in choices:
         raise ValueError("世界操作参数必须是受支持的枚举值")
-    if action == "freeze":
-        value = choices[value]
+    if prefix is None:
+        return None
     return f"{prefix} {value}"
 
 
@@ -131,8 +127,6 @@ def _unsupported_reason(caps, action: str, value: str) -> str:
         return "该世代不支持正午或午夜预设"
     if action == "default_mode" and value == "spectator" and caps.mc and not caps.at_least((1, 8)):
         return "该世代不支持旁观模式"
-    if action == "freeze" and caps.at_least((1, 21, 11)):
-        return "该世代已将 doDaylightCycle 更名为 minecraft:advance_time"
     return ""
 
 
@@ -154,7 +148,7 @@ def _status(state, note="", raw="", *, value=None) -> dict:
 
 def _reply_status(command, reply, value=None) -> dict:
     if reply.blocked:
-        return _status(server_card.STATE_UNSUPPORTED, reply.blocked, reply.raw)
+        return {**_status(server_card.STATE_UNSUPPORTED, reply.blocked, reply.raw), "state_label": "插件限制"}
     complete = reply.verdict is not None and reply.verdict.boundary_confirmed is not False
     parsed = value is not None and (complete or reply.sampled)
     state, note = server_card.judge_reply(command, reply.raw, parsed=parsed, error=reply.error)
@@ -190,14 +184,15 @@ async def _read(plugin, command, rcon=None, *, rule: _GameRule | None = None, sa
     if rule is not None:
         value = _parse_rule_value(command.removeprefix("gamerule "), rule, text)
     elif command == TIME_QUERY:
-        value = parse_daytime_reply(text)
+        day, value = parse_daytime_sample(text, mc=plugin._resolve_version_info().mc)
+        data = _reply_status(command, reply, value)
+        if day is not None and data["state"] == server_card.STATE_OK:
+            data["day"] = day
+        return data, reply.rcon
     elif command == DAY_QUERY:
         match = _WORLD_DAY.fullmatch(text)
         number = int(match[1]) if match else None
         value = number if number is not None and number <= _INT_MAX else None
-    elif command == DAYLIGHT_QUERY:
-        match = _DAYLIGHT.fullmatch(text)
-        value = match[1].lower() == "true" if match else None
     else:
         match = _SEED.fullmatch(text)
         value = (match[1] or match[2]) if match else None
@@ -221,6 +216,30 @@ def _rule_unavailable(rule: _GameRule, caps) -> str:
 
 def _rule_max(rule: _GameRule, name: str) -> int:
     return rule.modern_max if name.startswith("minecraft:") else _INT_MAX
+
+
+def is_legacy_world_template(command: str, caps) -> bool:
+    """仅核准世界页在旧版上生成的固定格式，不接受自由命令或未知规则。"""
+    if not caps.at_least((1, 7, 10)) or caps.at_least((1, 13)):
+        return False
+    parts = command.split(" ")
+    if len(parts) == 2:
+        for action in ("difficulty", "default_mode"):
+            prefix, choices = _ACTIONS[action]
+            if parts[0] == prefix and parts[1] in choices:
+                return not _unsupported_reason(caps, action, parts[1])
+    if parts[0] != "gamerule" or len(parts) not in (2, 3):
+        return False
+    key = parts[1]
+    rule = _DAYLIGHT_RULE if key == "doDaylightCycle" else _GAME_RULES.get(key)
+    if rule is None or _rule_unavailable(rule, caps):
+        return False
+    if len(parts) == 3:
+        try:
+            _validate_rule_value(rule, parts[2])
+        except ValueError:
+            return False
+    return True
 
 
 async def _read_game_rule(plugin, key: str, rule: _GameRule, caps, rcon=None, *, sample=False) -> tuple[dict, object]:
@@ -377,8 +396,11 @@ async def sample_world(plugin) -> dict:
             return {"daytime": None, "day": None, "daylight_cycle": None, "sampled_at": None,
                     "daytime_status": daytime, "daylight_status": None}
 
-        # 天数使用完整只读回包。RCON 首帧采样只允许固定查询。
-        day, _ = await _read(plugin, DAY_QUERY, rcon)
+        # 1.8.9 没有 day 子命令，天数和日内时间来自同一份累计回包。
+        if "day" in daytime:
+            day = {"value": daytime["day"]}
+        else:
+            day, _ = await _read(plugin, DAY_QUERY, rcon)
         cache = _world_clock_cache(plugin, rcon)
         current = daytime["value"], day["value"]
         daylight = cache.daylight
@@ -402,17 +424,13 @@ async def snapshot(plugin, *, admin: bool, details: bool = False) -> dict:
         remote = plugin.is_remote_mode()
         daytime, rcon = await _read(plugin, TIME_QUERY, sample=True)
         daytime_sampled_at = time.time() if daytime["state"] == server_card.STATE_OK else None
-        day = None
-        if daytime_sampled_at is not None:
+        day = daytime.get("day")
+        if day is None and daytime_sampled_at is not None:
             day_status, _ = await _read(plugin, DAY_QUERY, rcon)
             day = day_status["value"]
-        freeze_reason = _unsupported_reason(caps, "freeze", "on")
-        if freeze_reason:
-            daylight, daylight_rcon = await _read_game_rule(
-                plugin, "doDaylightCycle", _DAYLIGHT_RULE, caps, rcon, sample=True,
-            )
-        else:
-            daylight, daylight_rcon = await _read(plugin, DAYLIGHT_QUERY, rcon, sample=True)
+        daylight, daylight_rcon = await _read_game_rule(
+            plugin, "doDaylightCycle", _DAYLIGHT_RULE, caps, rcon, sample=True,
+        )
         rcon = daylight_rcon if daylight_rcon is not None else rcon
         if rcon is not None:
             _remember_daylight(_world_clock_cache(plugin, rcon), daylight)
@@ -425,6 +443,8 @@ async def snapshot(plugin, *, admin: bool, details: bool = False) -> dict:
             probe = {"time": daytime, "freeze": daylight}.get(action)
             for value in _ACTIONS[action][1]:
                 reason = _unsupported_reason(caps, action, value)
+                if action == "freeze" and daylight["state"] != server_card.STATE_OK:
+                    reason = f"无法核实 {daylight['name']}，请刷新后重试"
                 if not reason and probe is not None and probe["state"] == server_card.STATE_UNSUPPORTED:
                     reason = probe["note"]
                 if reason:
@@ -457,14 +477,13 @@ def _ack_matches(action: str, value: str, raw: str) -> bool:
     if action == "weather":
         pattern = _WEATHER[value]
     elif action == "difficulty":
-        pattern = rf"(?:The difficulty has been set to|Set difficulty to|Set difficulty to:|The difficulty did not change; it is already set to) {value}"
+        pattern = rf"(?:The difficulty has been set to|Set game difficulty to|Set difficulty to|Set difficulty to:|The difficulty did not change; it is already set to) {value}"
     elif action == "default_mode":
-        pattern = rf"(?:The default game mode is now|Default game mode set to) {value}(?: Mode)?"
+        pattern = rf"(?:The (?:world's )?default game mode is now|Default game mode set to) {value}(?: Mode)?"
     elif action == "time":
         pattern = r"Set (?:the )?time to [0-9]+"
     else:
-        target = _ACTIONS["freeze"][1][value]
-        pattern = rf"(?:Gamerule doDaylightCycle is now set to:\s*{target}|Game rule doDaylightCycle has been updated to {target}|Game rule has been updated)"
+        return False
     return re.fullmatch(pattern, text, re.I) is not None
 
 
@@ -472,16 +491,16 @@ def _readback_matches(action: str, value: str, actual) -> bool:
     if action == "time":
         low, high = _TIME_RANGES[value]
         return low <= actual < high
-    return actual is (value == "off")
+    return False
 
 
 async def _apply(plugin, action, value, command, result, *, game_rule=None, rcon=None, target_is_current=None):
     reply = await _send(plugin, command, rcon, target_is_current=target_is_current)
-    query = _READBACK.get(action)
+    query = TIME_QUERY if action == "time" else None
     if game_rule is not None:
         rule, name, requested = game_rule
         query = f"gamerule {name}"
-        matches_ack = _rule_ack(name, value, reply.raw)
+        matches_ack = _rule_ack(name, str(requested).lower(), reply.raw)
     else:
         rule = None
         matches_ack = _ack_matches(action, value, reply.raw)
@@ -492,6 +511,10 @@ async def _apply(plugin, action, value, command, result, *, game_rule=None, rcon
     if query and not reply.blocked and (not reply.error or reply.may_have_run):
         readback, _ = await _read(plugin, query, reply.rcon, rule=rule)
         result["readback"] = readback
+        if action == "freeze" and reply.rcon is not None:
+            # 刷新后续时钟推送。当前值与本次操作是否成功是两项独立证据。
+            readback["name"] = name
+            _remember_daylight(_world_clock_cache(plugin, reply.rcon), readback)
         if ack["state"] == server_card.STATE_OK:
             if readback["state"] != server_card.STATE_OK:
                 result.update(_status(readback["state"], "回读未确认：" + readback["note"], reply.raw))
@@ -527,7 +550,11 @@ async def run_action(
         requested = _validate_rule_value(rule, value)
         params["rule"] = rule_key
     else:
-        command = build_command(action, value)
+        command = _fixed_command(action, value)
+        if action == "freeze":
+            rule_key, rule = "doDaylightCycle", _DAYLIGHT_RULE
+            # 快捷开关是“冻结”，游戏规则表示“时间流逝”。
+            requested = value == "off"
     async with _lock(plugin):
         caps = plugin._resolve_version_info()
         game_rule = None
@@ -536,7 +563,8 @@ async def run_action(
             reason = _rule_unavailable(rule, caps)
             if reason:
                 return {"ok": False, "authorized": True, **_status(server_card.STATE_UNSUPPORTED, reason)}
-            if not caps.mc:
+            # 旧版可创建自定义规则。必须先确认同名规则存在并且当前值可读。
+            if not caps.at_least((1, 13)):
                 detected, _ = await _read_game_rule(plugin, rule_key, rule, caps, rcon)
                 if detected["state"] != server_card.STATE_OK:
                     return {"ok": False, "authorized": True, **detected}
@@ -544,7 +572,7 @@ async def run_action(
             maximum = _rule_max(rule, name)
             if rule.integer and requested > maximum:
                 raise ValueError(f"游戏规则需要 {rule.min_value} 到 {maximum} 的整数")
-            command = f"gamerule {name} {value}"
+            command = f"gamerule {name} {str(requested).lower()}"
             game_rule = (rule, name, requested)
         reason = _unsupported_reason(caps, action, value)
         result = {"ok": False, "authorized": True, "action": f"world_{action}", "player": "",
@@ -553,6 +581,11 @@ async def run_action(
         if reason:
             return {**result, **_status(server_card.STATE_UNSUPPORTED, reason)}
         if preview:
+            blocked = player_admin._guard(plugin, command, source="web_world_admin")
+            if not blocked:
+                blocked = player_admin._guard_probe(plugin, rcon, source="web_world_admin")
+            if blocked:
+                return {**result, **_status(server_card.STATE_UNSUPPORTED, blocked), "state_label": "插件限制"}
             if action == "default_mode":
                 result["warning"] = _DEFAULT_MODE_WARNING
             return {**result, "ok": True}

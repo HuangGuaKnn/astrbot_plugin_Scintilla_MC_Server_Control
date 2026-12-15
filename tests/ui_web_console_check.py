@@ -250,6 +250,36 @@ def check_debounced_preview(scenario):
     print("[PASS] R2 十次输入触发一次预览，回车立即预览且不等待预览回执")
 
 
+def check_poll_edit_during_load(scenario):
+    page = scenario.page
+    scenario.open()
+    # 只延迟进入设置时那一个 GET 的解析结果，直到用户完成选择。
+    page.evaluate("""() => {
+        const original = window.fetch;
+        window.fetch = async (url, opts) => {
+            const response = await original(url, opts);
+            if (String(url).endsWith('/settings/console-log')) {
+                window.fetch = original;
+                const data = await response.json();
+                response.json = () => new Promise(resolve => {
+                    window.finishIntervalRead = () => resolve(data);
+                });
+            }
+            return response;
+        };
+    }""")
+    page.locator("#console_poll_jump").click()
+    page.wait_for_function("typeof window.finishIntervalRead === 'function'")
+    select = page.locator("#cfg_console_poll")
+    select.select_option("3000")
+    page.evaluate("() => { window.finishIntervalRead(); return new Promise(requestAnimationFrame) }")
+    assert select.input_value() == "3000", "D9 迟到的旧值不得覆盖新选择"
+    page.locator("#cfg_console_poll_save").click()
+    expect(page.locator("#cfg_console_poll_notice")).to_have_text("刷新间隔已保存")
+    assert scenario.poll_saves == ["3000"], "D9 应保存用户选择的刷新间隔"
+    print("[PASS] D9 迟到的读取结果不会覆盖新选项，保存的值与选择一致")
+
+
 def check_configured_polling(scenario):
     page = scenario.page
     warnings = []
@@ -287,16 +317,16 @@ def check_configured_polling(scenario):
 
     for interval in (1000, 1500, 3000):
         expect(page.locator("#page_settings")).to_be_visible()
-        # 产品行为：值没变化时「保存日志间隔」是禁用的（合理）。
-        # 第一次循环选的 1000 恰好等于默认值 → 没有 change → 按钮禁用 → 点不动。
-        # 所以先切到另一个档位制造真实变化，再选目标值。
+        # 先触发真实的编辑，确保上次保存的状态不会被当成这次的回执。
         other = "3000" if interval != 3000 else "1500"
         select.select_option(other)
         select.select_option(str(interval))
+        expect(page.locator("#cfg_console_poll_notice"), "R4 修改后须清掉旧结果").to_be_empty()
         expect(page.locator("#cfg_console_poll_save"),
                "R4 改过档位后保存按钮须可用").to_be_enabled()
         page.locator("#cfg_console_poll_save").click()
         expect(page.locator("#cfg_console_poll_notice")).to_have_text("刷新间隔已保存")
+        expect(select).to_be_enabled()
         check_interval(interval, f"R4 日志轮询应使用已保存的 {interval} ms 档位")
         page.locator("#console_poll_jump").click()
     assert scenario.poll_saves == ["1000", "1500", "3000"]
@@ -308,6 +338,7 @@ def check_configured_polling(scenario):
 
 def check_permission(scenario):
     scenario.open()
+    scenario.page.locator("#log_filter").fill("第一条")
     scenario.submit("list")
     page = scenario.page
     expect(page.locator("#console_results")).to_contain_text(ONLINE)
@@ -318,6 +349,10 @@ def check_permission(scenario):
     # `element is not enabled`（Edge 慢一点恰好躲过）。改成断言"被禁用"：
     # 既不点禁用控件，也比原来多守一条（开关也停用）。
     expect(toggle, "T9 失去权限后日志开关应禁用").to_be_disabled()
+    expect(page.locator("#log_filter")).to_be_disabled()
+    expect(page.locator("#log_filter")).to_have_value("")
+    expect(page.locator("#log_latest")).to_be_disabled()
+    expect(page.locator("#log_matches")).to_be_empty()
     expect(page.locator("#console_command"), "T9 失去权限后应禁用命令输入").to_be_disabled()
     expect(page.locator("#console_execute"), "T9 失去权限后应禁用提交").to_be_disabled()
     expect(page.locator("#console_results .console-result"), "T9 失去权限后清理当前回执").to_have_count(0)
@@ -513,7 +548,37 @@ def check_warning_motion(scenario):
     print("[PASS] 终端警告淡入淡出，退出文字不重复播报，支持减少动态")
 
 
+def check_log_filter(scenario):
+    lines = [f"[12:00:{n:02}] [Server thread/INFO]: 行 {n}" for n in range(50)]
+    warning_line = "[12:01:00] [Server thread/WARN]: <b>Alex</b> [.*]"
+    lines.append(warning_line)
+    scenario.log["lines"] = lines
+    scenario.open()
+    page = scenario.page
+    page.locator("#console_log_toggle").click()
+    log = page.locator("#console_log_lines")
+    query = page.locator("#log_filter")
+    query.fill("aLeX")
+    assert log.text_content() == warning_line, "D2 日志筛选只保留匹配行"
+    expect(log.locator("b")).to_have_count(0)
+    expect(log.locator(".log-warn")).to_contain_text("/WARN")
+    expect(page.locator("#log_matches")).to_have_text("1/51 行")
+    query.fill("[.*]")
+    assert log.text_content() == warning_line, "D2 日志筛选按字面匹配"
+    query.fill("不存在的文本")
+    expect(log).to_have_text("没有匹配的日志行")
+    query.fill("")
+    assert log.text_content() == "\n".join(lines), "D2 清除筛选须恢复原始内容与换行"
+    log.evaluate("el => el.scrollTop = 0")
+    page.locator("#log_latest").click()
+    assert log.evaluate("el => el.scrollTop > 0 && el.scrollHeight - el.clientHeight - el.scrollTop < 2")
+    expect(page.locator("#console_log_toggle")).to_have_attribute("aria-pressed", "true")
+    assert not scenario.previews and not scenario.writes, "D2 查看日志不得执行命令"
+    print("[PASS] D2 暂停时筛选日志、复制原文和回到最新")
+
+
 CASES = {
+    "D2": check_log_filter, "D9": check_poll_edit_during_load,
     "T3": check_multiline, "T6": check_response_states, "T8": check_polling,
     "T9": check_permission, "T10": check_private_literal_text, "T11": check_notices,
     "T14": check_warnings_are_soft, "R2": check_debounced_preview, "R4": check_configured_polling,

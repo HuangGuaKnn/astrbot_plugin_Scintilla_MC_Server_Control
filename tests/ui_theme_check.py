@@ -7,6 +7,7 @@
   3) 两套主题都做对比度审计：遍历六个页签里所有「有自己文字」的元素，
      按 WCAG 宽松线（正文 4.0 / 大字粗体 3.0）找低对比度项 —— 浅色不能比深色更糟；
   4) 六个页签 × 两套主题截图（人眼复核用）。
+  5) 全屏导航、磨砂背景和浏览器本地显示偏好。
 
 跑法：python tests\\ui_theme_check.py
 （用 AstrBot 自带解释器即可，例如 <AstrBot>/backend/python/python.exe；或用 ASTRBOT_APP_DIR 指路）
@@ -166,7 +167,14 @@ AUDIT_JS = r"""
     return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05); };
   const effBg = el => {                      // 逐级向上叠（半透明背景 → 合成到底色）
     const stack = []; let node = el;
-    while (node) { const p = parse(getComputedStyle(node).backgroundColor);
+    while (node) {
+      // 实际的风景图是固定定位的兄弟元素。对半透明表面取极端底图，
+      // 避免误用 body 的兜底色，漏报在亮色雪山或暗色树影上的对比问题。
+      if (node === document.body && !document.documentElement.hasAttribute('data-plain')) {
+        stack.push(document.documentElement.dataset.theme === 'light' ? [0,0,0,1] : [255,255,255,1]);
+        break;
+      }
+      const p = parse(getComputedStyle(node).backgroundColor);
       if (p && p[3] > 0) { stack.push(p); if (p[3] >= 1) break; }
       node = node.parentElement; }
     let bg = [255, 255, 255];
@@ -229,6 +237,135 @@ def report(title: str, rows: list[dict]) -> None:
               f"[{row['size']}px] «{row['txt']}»")
 
 
+def check_panel_motion(page, panel) -> None:
+    # 同一帧采样原生弹层的过渡。退场中仍可见，但不再挡住后面的按钮。
+    probe = """async el => {
+        const sample = () => {
+            const animations = el.getAnimations();
+            const fade = animations.find(a => a.transitionProperty === "opacity");
+            if (!fade) return null;
+            const duration = fade.effect.getTiming().duration;
+            const points = [0,.5,1].map(t => {
+                for(const a of animations){ a.pause(); a.currentTime = duration * t; }
+                const style = getComputedStyle(el);
+                return [+style.opacity, style.display, style.pointerEvents];
+            });
+            for(const a of animations) a.finish();
+            return {duration, points};
+        };
+        el.showPopover();
+        const enter = sample();
+        await new Promise(requestAnimationFrame);
+        el.hidePopover();
+        return [enter,sample()];
+    }"""
+    page.emulate_media(reduced_motion="no-preference")
+    enter, leave = panel.evaluate(probe)
+    check("D27 偏好面板从透明过渡到可见", enter and 100 <= enter["duration"] <= 260
+          and enter["points"][0][0] < enter["points"][1][0] < enter["points"][2][0], str(enter))
+    check("D28 偏好面板收起时淡出且不拦截点击", leave and 80 <= leave["duration"] <= 200
+          and leave["points"][0][0] > leave["points"][1][0] > leave["points"][2][0]
+          and leave["points"][1][1] != "none" and leave["points"][1][2] == "none", str(leave))
+    panel.wait_for(state="hidden")
+    page.emulate_media(reduced_motion="reduce")
+    check("减少动态效果时直接开关偏好面板", panel.evaluate(probe) == [None, None])
+    page.emulate_media(reduced_motion="no-preference")
+
+
+def check_display(browser) -> None:
+    ctx = browser.new_context(viewport={"width": 1920, "height": 1080}, color_scheme="dark")
+    page = ctx.new_page()
+    page.route(API_GLOB, route)
+    page.goto(PAGE_URL)
+    bar = page.locator(".mast")
+    card = page.locator("#page_overview .card").first
+    prefs = page.locator("#display_toggle")
+    slider = page.locator("#display_inset")
+    scene = page.locator(".scenery")
+    sky = page.locator(".sky-crop svg")
+    scene_blur = page.locator("#display_scene_blur")
+    card_blur = page.locator("#display_card_blur")
+    get_filter = "el => getComputedStyle(el).filter"
+    panel = page.locator("#display_pop")
+    check_panel_motion(page, panel)
+    style = "el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).backdropFilter]"
+    original = bar.bounding_box()["y"]
+    check("D6 全屏导航应随高度下移", 95 <= original <= 160, str(original))
+    check("D7 深色卡片应使用可读的磨砂底", scene.is_visible() and
+          card.evaluate(style) == ["rgba(20, 28, 40, 0.8)", "blur(18px) saturate(1.2)"], str(card.evaluate(style)))
+    check("背景默认清晰，卡片默认 18px", scene.evaluate(get_filter) == sky.evaluate(get_filter) == "none"
+          and scene_blur.input_value() == "0" and card_blur.input_value() == "18")
+    page.set_viewport_size({"width": 1360, "height": 768})
+    check("矮屏保留工作区", bar.bounding_box()["y"] <= 12 and bar.bounding_box()["height"] <= 64)
+    prefs.click()
+    panel.evaluate("el => Promise.allSettled(el.getAnimations().map(a=>a.finished)).then(()=>true)")
+    before = panel.bounding_box()["y"]
+    slider.press("End")
+    check("可调至窗口高度的 24%，浮层留在原位",
+          abs(bar.bounding_box()["y"] - 768 * .24) < 1 and panel.bounding_box()["y"] == before)
+    scene_blur.press("End")
+    check("D17 背景和导航上方的天空应同步模糊", scene.evaluate(get_filter) == sky.evaluate(get_filter) == "blur(24px)"
+          and page.locator("#display_scene_blur_value").inner_text() == "24 px"
+          and card.evaluate(style)[1] == "blur(18px) saturate(1.2)")
+    card_blur.press("Home")
+    check("D18 卡片可独立降到零且正文保持清晰", card.evaluate(style)[1] == "blur(0px) saturate(1.2)"
+          and card.evaluate(get_filter) == "none" and scene.evaluate(get_filter) == "blur(24px)"
+          and page.locator("#display_card_blur_value").inner_text() == "0 px")
+    card_blur.press("ArrowRight")
+    page.locator(".display-switch .sl").click()
+    check("实色模式暂停两个模糊滑块", scene_blur.is_disabled() and card_blur.is_disabled())
+    page.keyboard.press("Escape")
+    panel.wait_for(state="hidden")
+    check("退出显示偏好可直接操作面板", not panel.is_visible())
+    page.reload()
+    check("重载保留导航位置和实色模式", abs(bar.bounding_box()["y"] - 768 * .24) < 1 and
+          not scene.is_visible() and card.evaluate(style) == ["rgb(20, 28, 40)", "none"])
+    page.click("#themebtn")
+    check("实色模式仍响应浅色主题", card.evaluate(style) == ["rgb(255, 255, 255)", "none"])
+    prefs.click()
+    page.locator(".display-switch .sl").click()
+    check("D19 重开背景保留两项独立偏好", scene_blur.is_enabled() and card_blur.is_enabled()
+          and scene.evaluate(get_filter) == "blur(24px)" and card.evaluate(style)[1] == "blur(1px) saturate(1.2)")
+    page.click("#display_blur_reset")
+    check("D20 重置模糊度不改变手动导航位置或主题", scene.evaluate(get_filter) == "none"
+          and card.evaluate(style)[1] == "blur(18px) saturate(1.2)" and theme_of(page) == "light"
+          and abs(bar.bounding_box()["y"] - 768 * .24) < 1 and slider.input_value() == "24")
+    page.click("#display_auto")
+    page.locator('#display_pop [popovertargetaction="hide"]').click()
+    page.set_viewport_size({"width": 1920, "height": 1080})
+    page.reload()
+    check("恢复自动后按窗口重新定位", bar.bounding_box()["y"] == original and scene.is_visible())
+    page.click('button.tab[data-page="settings"]')
+    page.click("#settings_nav button:nth-child(3)")
+    page.locator("#page_settings .section-arrival").first.wait_for(timeout=3000)
+    check("全屏滚动后导航与保存条仍对齐", bar.bounding_box()["y"] == original and
+          abs(page.locator("#savebar").bounding_box()["y"] - original - bar.bounding_box()["height"]) <= 1)
+    prefs.click()
+    for key in ("End", "Home"):
+        slider.press(key)
+        # 首帧计算布局并触发 ResizeObserver，下一帧检查保存条实际位置。
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        rect = bar.bounding_box()
+        save_y = page.locator("#savebar").bounding_box()["y"]
+        check("D8 滚动中调整导航后保存条应贴齐下沿",
+              abs(save_y - rect["y"] - rect["height"]) <= 1, f"{key}, {rect}, save_y={save_y}")
+    page.evaluate("""() => localStorage.setItem('mcctrl_display_v1', JSON.stringify({
+        inset:12, plain:false, sceneBlur:-1, cardBlur:'36px'
+    }))""")
+    page.reload()
+    check("异常模糊值回到默认并保留原导航设置", scene.evaluate(get_filter) == "none"
+          and card.evaluate(style)[1] == "blur(18px) saturate(1.2)" and slider.input_value() == "12")
+    page.set_viewport_size({"width": 320, "height": 480})
+    prefs.click()
+    panel.evaluate("el => Promise.allSettled(el.getAnimations().map(a=>a.finished)).then(()=>true)")
+    check("窄屏偏好面板在视口内且不横向溢出", panel.evaluate("""el => {
+        const r = el.getBoundingClientRect();
+        return r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight &&
+               el.scrollWidth <= el.clientWidth;
+    }"""))
+    ctx.close()
+
+
 def main() -> int:
     with sync_playwright() as pw:
         channel = UI_CHANNEL
@@ -238,6 +375,10 @@ def main() -> int:
             print(f"⚠ 通道 {UI_CHANNEL!r} 起不来（{e}），退回 playwright 自带 Chromium")
             browser = pw.chromium.launch()
             channel = "bundled"
+        if "--display" in sys.argv:
+            check_display(browser)
+            browser.close()
+            return int(bool(failed))
         shots = ui_shot_dir(channel)
 
         # ---------- 1) 无存档：跟随系统 ----------
@@ -283,10 +424,10 @@ def main() -> int:
         check("点一下 → 浅色", theme_of(page) == "light", theme_of(page))
         check("localStorage 记住 light",
               page.evaluate("localStorage.getItem('mcctrl_theme')") == "light")
-        check("卡片底色换成浅色变量（不再是深色面板）",
-              page.eval_on_selector("#page_overview.active .card",
-                                    "el => getComputedStyle(el).backgroundColor") == "rgb(255, 255, 255)",
-              page.eval_on_selector("#page_overview.active .card", "el => getComputedStyle(el).backgroundColor"))
+        surface = page.eval_on_selector("#page_overview.active .card",
+                                        "el => [getComputedStyle(el).backgroundColor, getComputedStyle(el).backdropFilter]")
+        check("浅色卡片使用白色磨砂底", surface == ["rgba(255, 255, 255, 0.83)", "blur(18px) saturate(1.2)"],
+              str(surface))
         page.reload()
         page.wait_for_timeout(900)
         check("刷新后仍是浅色（有存档就不跟系统了）", theme_of(page) == "light", theme_of(page))
@@ -332,6 +473,8 @@ def main() -> int:
                 page.screenshot(path=str(shots / f"theme_{theme}_{tab}.png"))
         print(f"    截图目录：{shots}")
         ctx.close()
+        print("[5] 导航位置、背景与本地偏好")
+        check_display(browser)
         browser.close()
         expected = {"theme_light_auto.png"}
         expected.update(f"theme_{theme}_{tab}.png" for theme in ("light", "dark") for tab in TABS)

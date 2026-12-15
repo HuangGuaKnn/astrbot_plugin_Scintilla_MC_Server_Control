@@ -479,6 +479,8 @@ def check_export_ignore(strict: bool = False) -> list:
                  # 旧版真 Item 注册表快照（v0.24.3 · N04）：没有它，运行期就只剩
                  # 「表里写什么就发什么」，water / charcoal 这类名字又会生成命令。
                  "data/legacy_registry/items_1.7.10.json",
+                 "data/legacy_registry/items_1.8.9.json",
+                 "data/legacy_registry/items_1.9.4.json",
                  "data/legacy_registry/items_1.12.2.json"]
     missing = [m for m in must_keep if m not in files]
     if not any(n.startswith("docs/images/") for n in files):

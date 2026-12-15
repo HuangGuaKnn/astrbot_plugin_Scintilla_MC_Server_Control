@@ -52,6 +52,114 @@ def _settings_route(route) -> None:
         F.route(route)
 
 
+def check_savebar(pg) -> None:
+    # 在滚动吸顶时触发真实的模式提示，再重放成功、长错误和带操作入口的常驻提醒。
+    for width in (1920, 1360, 901, 768, 320):
+        pg.set_viewport_size({"width": width, "height": 900})
+        # 跨过导航换行断点时等待 ResizeObserver 同步吸顶偏移，随后同一帧比对所有消息。
+        pg.evaluate("""() => new Promise(done => {
+          window.scrollTo(0, 800);
+          requestAnimationFrame(() => requestAnimationFrame(done));
+        })""")
+        failures = pg.evaluate(r"""() => {
+          const byId = id => document.getElementById(id);
+          const bar = byId('savebar'), save = byId('btn_save_cfg_top'), note = byId('cfg_notice_top');
+          const desktop = innerWidth > 900;
+          const nav = byId(desktop ? 'settings_nav' : 'settings_jump');
+          const start = save.getBoundingClientRect(), height = bar.offsetHeight;
+          const errors = [];
+          function measure(state) {
+            const s = save.getBoundingClientRect(), b = bar.getBoundingClientRect(), n = nav.getBoundingClientRect();
+            if (s.x !== start.x || s.y !== start.y || s.width !== start.width || b.right - s.right > 16 ||
+                document.elementFromPoint(s.x + s.width/2, s.y + s.height/2) !== save)
+              errors.push([state, '按钮位置或命中范围', s.x, s.y, b.right - s.right]);
+            if (innerWidth >= 1360 && ['模式','保存中','成功'].includes(state) && bar.offsetHeight !== height)
+              errors.push([state, '单行消息改变栏高']);
+            for (const msg of [note, byId('cfg_save_warn')]) {
+              if (!msg.offsetWidth) continue;
+              const r = msg.getBoundingClientRect();
+              if (msg.scrollWidth > msg.clientWidth || r.left < b.left || r.right > b.right ||
+                  (desktop ? r.right > s.left || r.left < n.right : r.top < Math.max(s.bottom,n.bottom)))
+                errors.push([state, '提示越界或遮挡控件', r.x, r.width]);
+            }
+          }
+          measure('初始');
+          byId('cfg_remote_rcon_mode').dispatchEvent(new Event('change'));
+          if (!note.offsetWidth || !note.textContent.includes('保存全部设置')) errors.push('缺少模式提示');
+          measure('模式');
+          note.textContent = '保存中…';
+          measure('保存中');
+          note.textContent = '✓ 已保存 82 项并即时生效（服务器事件转发已关闭）';
+          measure('成功');
+          note.classList.add('err');
+          note.textContent = '保存失败\n' + 'example_path_'.repeat(16);
+          measure('错误');
+          window.renderSaveWarn([{text:'请补充服务器版本', action:'fill_server_version'}]);
+          measure('错误和提醒');
+          note.className = 'notice';
+          measure('常驻提醒');
+          window.clearSaveWarn();
+          measure('清空');
+          return errors;
+        }""")
+        check(f"D13 保存提示不应挤动或遮挡右侧按钮 ({width}px)", not failures, str(failures))
+    pg.set_viewport_size({"width": 1360, "height": 950})
+    pg.evaluate("window.scrollTo(0, 0)")
+
+
+def check_section_jump(pg) -> None:
+    pg.emulate_media(reduced_motion="no-preference")
+    result = pg.evaluate("""async () => {
+      const next = () => new Promise(requestAnimationFrame);
+      const buttons = document.querySelectorAll('#settings_nav button');
+      const section = document.querySelectorAll('#page_settings .set-sec')[2];
+      const card = section.nextElementSibling;
+      const bottom = () => document.querySelector('#savebar').getBoundingClientRect().bottom;
+      const y = scrollY;
+      const samples = [], started = performance.now();
+      buttons[2].click();
+      const focus = document.activeElement === section;
+      do {
+        samples.push([scrollY, buttons[2].hasAttribute('aria-current'), card.matches('.section-arrival')]);
+        if (samples.at(-1)[2]) break;
+        await next();
+      } while (performance.now() - started < 1300);
+      const effect = card.getAnimations({subtree:true}).find(a=>a.animationName === 'section-arrive');
+      // 起点处保存条尚未吸顶，须在滚动完成后测量实际间隔。
+      const gap = section.getBoundingClientRect().top - bottom();
+      return {focus, gap, elapsed:performance.now()-started, frames:samples.length,
+        intermediate:samples.some(([pos])=>pos > y + 1 && pos < scrollY - 1),
+        locked:samples.every(([,active])=>active),
+        arrived:samples.at(-1)[2] && Math.abs(gap-12)<=2 && effect?.effect.getTiming().iterations===1 &&
+          document.querySelectorAll('.section-arrival').length===1 && getComputedStyle(card,'::before').pointerEvents==='none'};
+    }""")
+    check("D5 桌面分组跳转后聚焦对应标题", result["focus"])
+    check("D29 分组滚动经过中间帧并锁定所选分类", result["intermediate"] and result["locked"], str(result))
+    check("D30 到位后仅目标卡片高亮一次", result["arrived"], str(result))
+    # 连点两类时第二次要接管。主动滚动后，不能被未执行完的帧拉回原目标。
+    stopped = pg.evaluate("""async () => {
+      const buttons = document.querySelectorAll('#settings_nav button');
+      buttons[0].click();
+      buttons[5].click();
+      await new Promise(requestAnimationFrame);
+      window.dispatchEvent(new WheelEvent("wheel"));
+      window.scrollBy(0, -90);
+      const y = scrollY;
+      await new Promise(resolve=>setTimeout(resolve,450));
+      return Math.abs(scrollY-y)<2 && !document.querySelector('.section-arrival');
+    }""")
+    check("D31 滚轮中断后不能回拉或高亮旧目标", stopped)
+    pg.emulate_media(reduced_motion="reduce")
+    check("D32 减少动态效果时原地定位并保留静态提示", pg.evaluate("""() => {
+        document.querySelectorAll('#settings_nav button')[3].click();
+        const title = document.querySelectorAll('#page_settings .set-sec')[3];
+        const cards = title.nextElementSibling.querySelectorAll('.card.section-arrival');
+        return Math.abs(title.getBoundingClientRect().top - document.querySelector('#savebar').getBoundingClientRect().bottom - 12) <= 2 &&
+          cards.length === 2 && [...cards].every(c=>getComputedStyle(c,'::before').animationName==='none');
+    }"""))
+    pg.emulate_media(reduced_motion="no-preference")
+
+
 def main() -> int:
     src = HTML.read_text(encoding="utf-8")
 
@@ -97,6 +205,21 @@ def main() -> int:
               str(live))
         check("最后一段是「自动化 · 多Agent 工作流」（旧 bug 会丢它）",
               bool(live) and "多Agent" in live[-1], str(live[-1:]))
+
+        headings = pg.locator("#page_settings .set-sec")
+        nav = pg.locator("#settings_nav button")
+        jump = pg.locator("#settings_jump")
+        check("分组导航与设置标题一一对应", nav.count() == static_n == jump.locator("option").count() - 1)
+        check_section_jump(pg)
+        pg.set_viewport_size({"width": 320, "height": 844})
+        jump.select_option("1")
+        pg.locator('.set-sec[data-short="消息互通"] + .grid .section-arrival').first.wait_for(timeout=3000)
+        check("窄屏分组跳转后标题在保存栏下方", headings.nth(1).evaluate("""el => {
+            const top = el.getBoundingClientRect().top;
+            return document.activeElement === el && top < innerHeight &&
+                   top >= document.getElementById('savebar').getBoundingClientRect().bottom - 1;
+        }"""))
+        check_savebar(pg)
 
         print("\n[3] 新卡片：检索引擎下拉真的渲染出来")
         info = pg.evaluate("""() => {

@@ -99,11 +99,11 @@ async def game_rules(plugin, *, admin: bool, group: str = "common") -> dict:
         check("B1", "两种采样器失败后仍用固定间隔", "core/monitor_stream.py", backoff, "",
               "test_b1_backoff_both_samplers_and_success_reset", "B1 两种采样器都须退避"),
         check("C1", "状态接口不读新版规则", world,
-              '            daylight, daylight_rcon = await _read_game_rule(\n'
-              '                plugin, "doDaylightCycle", _DAYLIGHT_RULE, caps, rcon, sample=True,\n'
-              '            )',
-              '            daylight = _status(server_card.STATE_UNSUPPORTED, freeze_reason)\n'
-              '            daylight_rcon = rcon',
+              '        daylight, daylight_rcon = await _read_game_rule(\n'
+              '            plugin, "doDaylightCycle", _DAYLIGHT_RULE, caps, rcon, sample=True,\n'
+              '        )',
+              '        daylight = {**_status(server_card.STATE_UNSUPPORTED), "name": "doDaylightCycle"}\n'
+              '        daylight_rcon = rcon',
               "test_c1_modern_snapshot_reads_namespaced_rule", "C1 状态接口须回读新版昼夜规则"),
         ui("C1", "新版只读观测仍显示为已回读", 'freezeReadOnly ? playerBadge("unrecognized", "只读观测")',
            'freezeReadOnly ? playerBadge("ok", "已回读")', "modern_freeze", "C1 新版冻结规则只能标为只读观测"),

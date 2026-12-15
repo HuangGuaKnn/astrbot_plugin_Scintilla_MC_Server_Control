@@ -10,6 +10,7 @@ import hmac
 import json
 import re
 import secrets
+import tempfile
 import time
 from functools import wraps
 from pathlib import Path
@@ -258,6 +259,8 @@ class McControlWebApi:
         reg(f"{PAGE_PREFIX}/colors/save", self.save_colors, ["POST"], "保存文本颜色")
         reg(f"{PAGE_PREFIX}/ui/theme", self.get_ui_theme, ["GET"], "读取界面主题偏好")
         reg(f"{PAGE_PREFIX}/ui/theme/save", self.save_ui_theme, ["POST"], "保存界面主题偏好")
+        reg(f"{PAGE_PREFIX}/ui/display", self.get_ui_display, ["GET"], "读取显示偏好")
+        reg(f"{PAGE_PREFIX}/ui/display/save", self.save_ui_display, ["POST"], "保存显示偏好")
 
     # ================= 工具 =================
 
@@ -2207,6 +2210,70 @@ class McControlWebApi:
         except Exception as e:                                # noqa: BLE001
             return json_response({"ok": False, "error": f"写入主题偏好失败：{e}"})
         return json_response({"ok": True, "theme": theme})
+
+    # 控制台和 Desktop 的插件页使用不透明来源的 iframe，无法依赖浏览器存储。
+    # 显示偏好由同一 AstrBot 实例共享，与主题及服务器配置分开写入。
+    DISPLAY_DEFAULTS = {"inset": None, "plain": False, "sceneBlur": 0, "cardBlur": 18}
+
+    @staticmethod
+    def _valid_display_patch(data: object) -> bool:
+        if not isinstance(data, dict) or not data:
+            return False
+        limits = {"inset": 24, "sceneBlur": 24, "cardBlur": 36}
+        for key, value in data.items():
+            if key == "plain" and isinstance(value, bool):
+                continue
+            if key == "inset" and value is None:
+                continue
+            if key not in limits or type(value) is not int or not 0 <= value <= limits[key]:
+                return False
+        return True
+
+    def _display_path(self) -> Path:
+        return self._ui_pref_path().with_name("mc_control_display.json")
+
+    def _read_display(self) -> dict | None:
+        try:
+            saved = json.loads(self._display_path().read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        if not self._valid_display_patch(saved):
+            raise ValueError("显示偏好文件内容无效")
+        return {**self.DISPLAY_DEFAULTS, **saved}
+
+    async def get_ui_display(self):
+        try:
+            display = self._read_display()
+        except (OSError, ValueError):
+            return json_response({"ok": False, "error": "无法读取显示偏好"})
+        return json_response({"ok": True, "display": display})
+
+    async def save_ui_display(self):
+        changes, body_err = await self._body()
+        if body_err or not self._valid_display_patch(changes):
+            return json_response({"ok": False, "error": body_err or "显示偏好字段或取值无效"})
+        # 只合并本次操作的字段，避免另一窗口的旧快照覆盖刚保存的值。
+        # 读、合并和替换之间没有 await。读坏时保留原件，写入失败时不报告成功。
+        temporary = None
+        try:
+            display = {**(self._read_display() or self.DISPLAY_DEFAULTS), **changes}
+            path = self._display_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=path.parent,
+                prefix=path.name + ".", suffix=".tmp", delete=False,
+            ) as stream:
+                temporary = Path(stream.name)
+                json.dump(display, stream, ensure_ascii=False, indent=2)
+            temporary.replace(path)
+        except (OSError, ValueError):
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            return json_response({"ok": False, "error": "未能保存显示偏好，原文件已保留"})
+        return json_response({"ok": True, "display": display})
 
     async def get_colors(self):
         """读取三项文本颜色 + 渐变色设置（多锚点列表 + 输出格式）。"""

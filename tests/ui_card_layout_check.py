@@ -1,4 +1,4 @@
-"""无头浏览器实测：同一网格行里的卡片是否「等高 + 顶边对齐」。
+"""实测卡片对齐、长短页切换时的水平位置与卡片入场动效。
 
 背景：`.card+.card{margin-top:14px}`（纵向堆叠间距）漏进网格布局时，
 同排第二张卡会多吃 14px 上边距 → 顶边错位、高度也差 14px，看起来「不等高」。
@@ -74,18 +74,74 @@ def rows_of(items: list[dict]) -> list[list[dict]]:
     return rows
 
 
+def check_switching(page):
+    # 让浏览器真实排版长短页面，比较固定背景、粘性导航与正文，覆盖流式宽度和居中限宽。
+    for width in (1360, 1920):
+        page.set_viewport_size({"width": width, "height": 1080})
+        samples = page.evaluate("""() => ['overview','settings','overview'].map(name => {
+          document.querySelector('.tab[data-page="'+name+'"]').click();
+          const root = document.documentElement;
+          const boxes = ['.scenery','.sky-crop svg','.mast','#display_toggle','main'].map(selector=>{
+            const rect = document.querySelector(selector).getBoundingClientRect();
+            return [rect.x, rect.width];
+          });
+          return [root.scrollHeight > root.clientHeight, boxes];
+        })""")
+        assert [overflow for overflow, _ in samples] == [False, True, False], samples
+        assert samples[0][1] == samples[1][1] == samples[2][1], \
+            f"D10 长短页切换不应挤动背景或导航 {width}: {samples}"
+
+    # 在动画时间轴上采样，避免依赖机器的帧率和测试运行速度。
+    probe = """() => {
+      const inspect = (button, target) => {
+        document.querySelector(button).click();
+        const card = document.querySelector(target);
+        if(matchMedia('(prefers-reduced-motion: reduce)').matches)
+          return getComputedStyle(card).animationName === 'surface-in';
+        const a = card.getAnimations().find(a=>a.animationName==='surface-in');
+        if(!a) return null;
+        a.pause();
+        const {duration, delay} = a.effect.getTiming();
+        const positions = [0,.48,.76,1].map(t=>{
+          a.currentTime = delay + duration * t;
+          const matrix = new DOMMatrixReadOnly(getComputedStyle(card).transform);
+          return [matrix.m41,matrix.m42];
+        });
+        a.finish();
+        return positions;
+      };
+      return [inspect('[data-page="console"]','#page_console .card'),
+              inspect('[data-page="server"]','#server_panel_monitor .card'),
+              inspect('[data-server-tab="world"]','#server_panel_world .card'),
+              inspect('[data-server-tab="players"]','#server_panel_players')];
+    }"""
+    page.emulate_media(reduced_motion="no-preference")
+    for points in page.evaluate(probe):
+        assert points and all(x == 0 for x, _ in points) and \
+            points[0][1] > 0 > points[1][1] and 0 < points[2][1] < abs(points[1][1]) and points[3][1] == 0, \
+            f"D11 主页面与子页应轻弹归位且没有横向位移: {points}"
+    page.emulate_media(reduced_motion="reduce")
+    assert not any(page.evaluate(probe)), "D12 减少动态效果时不应播放卡片入场"
+    page.emulate_media(reduced_motion="no-preference")
+    print("[PASS] D10–D12 长短页同宽，主次页签轻弹归位，减少动态效果可用")
+
+
 def main() -> int:
     with sync_playwright() as pw:
+        # Playwright 默认隐藏滚动条，会掩盖经典滚动条占宽造成的横移。
+        classic = dict(ignore_default_args=["--hide-scrollbars"], args=["--disable-features=OverlayScrollbar"])
         try:
-            browser = pw.chromium.launch(**UI_LAUNCH_KWARGS)
+            browser = pw.chromium.launch(**UI_LAUNCH_KWARGS, **classic)
         except Exception as e:  # noqa: BLE001 —— 兜底必须说出原因，否则真错误会被静默吞掉
             print(f"⚠ 通道 {UI_CHANNEL!r} 起不来（{e}），退回 playwright 自带 Chromium")
-            browser = pw.chromium.launch()
+            browser = pw.chromium.launch(**classic)
         page = browser.new_page(viewport={"width": 1440, "height": 1000})
         page.route(API_GLOB, lambda route: route.fulfill(
             status=200, content_type="application/json", body=json.dumps({"ok": True})))
         page.goto(PAGE_URL)
         page.wait_for_timeout(1200)
+        check_switching(page)
+        page.set_viewport_size({"width": 1440, "height": 1000})
         grids = page.evaluate(MEASURE_JS)
         page.wait_for_timeout(300)
         grids = page.evaluate(MEASURE_JS)

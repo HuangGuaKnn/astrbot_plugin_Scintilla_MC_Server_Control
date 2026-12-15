@@ -471,6 +471,55 @@ class PlayerAdminCheck(unittest.IsolatedAsyncioTestCase):
                 self.assertIs(result["confirmed"], confirmed, "P3 踢出仅在目标从完整名单消失时确认")
                 self.assertEqual(result["state"], state)
                 self.assertEqual(result["readback"]["raw"], readback)
+                # 只有完整名单中玩家仍在线时才允许追加两次只读查询。
+                self.assertGuarded(plugin, "kick Steve", *(["list"] * (3 if readback == ONLINE else 1)))
+
+    async def test_kick_delayed_departure(self):
+        for before in (1, 2):
+            with self.subTest(online_reads=before):
+                plugin = FakePlugin({"kick Steve": "Kicked Steve: Kicked by an operator"})
+                replies = iter([ONLINE.replace("Steve", "steve")] * before + [EMPTY])
+                async def command(cmd):
+                    plugin.events.append(("send", cmd))
+                    return plugin.replies[cmd] if cmd != "list" else next(replies)
+                plugin.command = command
+                result = await player_admin.run_action(plugin, "kick", "Steve")
+                self.assertTrue(result["confirmed"] and result["ok"], "K1 踢出后延迟离线应确认")
+                self.assertEqual(result["readback"]["raw"], EMPTY)
+                self.assertGuarded(plugin, "kick Steve", *(["list"] * (before + 1)))
+        self.assertEqual(len(self.audit.read_text(encoding="utf-8").splitlines()), 2)
+
+    async def test_kick_readback_stops_on_target_change(self):
+        for scenario in ("target", "reconnect", "partial", "unknown_boundary", "unknown_ack", "refused"):
+            with self.subTest(scenario=scenario):
+                plugin = FakePlugin({"kick Steve": "No player was found" if scenario == "refused" else "Kicked Steve"})
+                plugin._connected_at = 1
+                current = True
+                async def command(cmd):
+                    plugin.events.append(("send", cmd))
+                    if scenario == "unknown_ack":
+                        plugin.last_boundary_confirmed = True if cmd == "list" else None
+                        return EMPTY if cmd == "list" else "Kicked Steve"
+                    if cmd != "list":
+                        return plugin.replies[cmd]
+                    if scenario == "reconnect":
+                        plugin._connected_at = 2
+                        return EMPTY
+                    if scenario == "partial":
+                        plugin.last_boundary_confirmed = False
+                    if scenario == "unknown_boundary":
+                        plugin.last_boundary_confirmed = None
+                        return EMPTY
+                    return ONLINE
+                async def change_target(_seconds):
+                    nonlocal current
+                    current = False
+                plugin.command = command
+                with patch.object(player_admin.asyncio, "sleep", change_target):
+                    result = await player_admin.run_action(
+                        plugin, "kick", "Steve", rcon=plugin, target_is_current=lambda: current,
+                    )
+                self.assertFalse(result["confirmed"], "K2 变更目标或不完整名单不得确认踢出")
                 self.assertGuarded(plugin, "kick Steve", "list")
 
     async def test_p04_ban_and_unban_require_banlist(self):

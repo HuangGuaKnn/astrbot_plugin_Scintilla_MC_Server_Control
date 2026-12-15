@@ -122,15 +122,16 @@ def wait_report(pg, cond, timeout=6000):
 
 
 def open_case(ctx, backend_theme):
-    host = PLUGIN / "_t_host.html"
-    host.write_text(HOST.replace("{url}", PAGE), encoding="utf-8")
     pg = ctx.new_page()
+    # 各用例在自己的页面内提供宿主页，避免并行执行时共用仓库根目录的临时文件。
+    pg.route(f"{BASE}/_t_host.html", lambda r: r.fulfill(
+        content_type="text/html; charset=utf-8", body=HOST.replace("{url}", PAGE)))
     pg.add_init_script(RECV)
     pg.add_init_script(f"window.__backendTheme = {json.dumps(backend_theme)};")
     pg.route("**/bridge-sdk.js", lambda r: r.fulfill(
         status=200, content_type="application/javascript", body=FAKE_SDK))
     pg.goto(f"{BASE}/_t_host.html")
-    return pg, host
+    return pg
 
 
 with sync_playwright() as pw:
@@ -139,7 +140,7 @@ with sync_playwright() as pw:
 
     # ============ 场景 1：真环境 + 后端有存档 dark ============
     print("【场景 1】sandbox iframe（localStorage/fetch 皆不可用）+ 后端存档 dark")
-    pg, host = open_case(ctx, "dark")
+    pg = open_case(ctx, "dark")
     pg.wait_for_timeout(3500)
     d = wait_report(pg, lambda x: x.get("theme") == "dark")
     check(bool(d), "子页有上报（bridge 活着）", f"{list(d.keys()) if d else '无'}")
@@ -162,7 +163,7 @@ with sync_playwright() as pw:
     # ============ 场景 3：模拟「出去再进来」 ============
     print("\n【场景 3】★ 重进页面（模拟用户「出去再回来」）→ 必须是上次选的浅色")
     pg.close()
-    pg2, _ = open_case(ctx, "light")   # 场景 2 已把后端改成 light
+    pg2 = open_case(ctx, "light")   # 场景 2 已把后端改成 light
     pg2.wait_for_timeout(3500)
     d3 = wait_report(pg2, lambda x: x.get("theme") == "light")
     check(d3.get("theme") == "light", "★★★ 重进后仍是上次选的 light（Bug 修复的直接判据）", f"拿到 {d3.get('theme')}")
@@ -173,7 +174,7 @@ with sync_playwright() as pw:
     # 一下浅色、再被后端纠正回深色，实测 2 次闪烁；保持初值则由紧随业务脚本的
     # earlyThemeSync 在遮罩期内完成裁定，用户看不到切换。
     print("\n【场景 4】后端与本地都没存档 → 保持深色初值（不闪）且不崩")
-    pg3, _ = open_case(ctx, None)
+    pg3 = open_case(ctx, None)
     pg3.wait_for_timeout(3500)
     d4 = wait_report(pg3, lambda x: bool(x))
     check(d4.get("theme") == "dark", "无存档时保持深色初值（v0.23.5 防闪契约）",
@@ -220,6 +221,5 @@ with sync_playwright() as pw:
 
     b.close()
 
-host.unlink(missing_ok=True)
 srv.shutdown()
 print("\n" + ("=== 全部通过 ===" if not FAILS else f"=== {len(FAILS)} 项失败: {FAILS} ==="))

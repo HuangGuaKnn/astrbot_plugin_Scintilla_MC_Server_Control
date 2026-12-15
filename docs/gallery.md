@@ -2,7 +2,7 @@
 
 [返回 README](../README.md) · [界面效果](gallery.md) · [配置详解](configure.md) · [使用指南](usage.md) · [版本支持](compatibility.md) · [常见问题](faq.md) · [路线图](roadmap.md)
 
-插件自带一套完整的 WebUI：**六个功能页签、十个配置分组、深浅两套主题**（顶栏右上角一键切换）。
+插件自带一套完整的 WebUI：**七个页签（概览 / 服务器 / 终端 / 知识库 / 工作流 / 提示词 / 设置）、六个配置分组、深浅两套主题**（顶栏右上角一键切换）。
 下面全部是实际运行的截图。
 
 > 截图为演示数据（玩家 Steve、示例知识条目等），仅用于展示界面形态。
@@ -21,13 +21,49 @@
 
 ## 服务器
 
-服务器分为「监控」「玩家」「工具」「审计」四个子页签。文本颜色和渐变在「设置 → 外观 · 反馈与颜色」。下方深浅色截图为拆分前的界面。
+服务器分为「监控」「世界」「玩家」「工具」「审计」五个子页签。文本颜色和渐变在「设置 → 外观 · 反馈与颜色」。
 
-![服务器页](images/server-dark.png)
+![服务器页 · 监控](images/server-dark.png)
 
 <details><summary>浅色模式</summary>
 
-![服务器页 · 浅色](images/server-light.png)
+![服务器页 · 监控 · 浅色](images/server-light.png)
+
+</details>
+
+### 世界
+
+维度卡（时间 / 天气 / 一键操作）、世界设置（难度 / 默认游戏模式 / 冻结时间）与游戏规则（常用 12 项 + 更多 20 项，按版本门控）。
+
+![服务器页 · 世界](images/server-world-dark.png)
+
+<details><summary>浅色模式</summary>
+
+![服务器页 · 世界 · 浅色](images/server-world-light.png)
+
+</details>
+
+### 玩家
+
+在线玩家与白名单并排、名单本地搜索、封禁名单（搜索 / 手动封禁 / 批量解封 / 详情）。
+
+![服务器页 · 玩家](images/server-players-dark.png)
+
+<details><summary>浅色模式</summary>
+
+![服务器页 · 玩家 · 浅色](images/server-players-light.png)
+
+</details>
+
+## 终端
+
+命令输入与服务器日志左右分栏（约 43 / 57），支持日志实时筛选、匹配计数与回到最新。
+
+![命令终端](images/console-dark.png)
+
+<details><summary>浅色模式</summary>
+
+![命令终端 · 浅色](images/console-light.png)
 
 </details>
 

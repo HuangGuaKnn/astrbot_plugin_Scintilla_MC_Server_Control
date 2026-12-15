@@ -26,6 +26,25 @@ OUT = F.PLUGIN / "docs" / "images"
 SECTIONS = ["conn", "notify", "cmd", "tools", "look", "workflow"]
 VIEWPORT = {"width": 1360, "height": 950}
 
+#: 主页面：`ui_theme_check.TABS` 之外，v0.28.0 重构后还多了一个「终端」页
+TABS_ALL = [*F.TABS, "console"]
+#: 服务器页的子页签：默认截的是「监控」，这里补拍改动最大的两个
+SERVER_SUBS = ["world", "players"]
+
+
+def panel_height(pg, panel_id: str) -> int:
+    """某个子面板的内容高度（页签内的子页签切换后，用面板自己的底边算）。"""
+    return pg.evaluate(
+        """(pid) => {
+            const el = document.getElementById(pid);
+            if (!el) return 0;
+            const r = el.getBoundingClientRect();
+            const kids = [...el.children].map(c => c.getBoundingClientRect().bottom + scrollY);
+            return Math.ceil(Math.max(r.bottom + scrollY, ...kids) + 18);
+        }""",
+        panel_id,
+    )
+
 
 def content_height(pg, tab: str) -> int:
     """当前页签的内容高度（页面本体 + 子元素底边，避免 min-height:100vh 留白）。"""
@@ -59,12 +78,25 @@ def main() -> int:
             pg.reload()
             pg.wait_for_timeout(900)
 
-            for tab in F.TABS:
+            for tab in TABS_ALL:
                 pg.click(f'button.tab[data-page="{tab}"]')
                 pg.wait_for_timeout(400)
                 raw = tmp / f"{tab}-{theme}.png"
                 pg.screenshot(path=str(raw), full_page=True)
                 bottom = content_height(pg, tab)
+                if tab == "server":
+                    for sub in SERVER_SUBS:
+                        pg.click(f'button[data-server-tab="{sub}"]')
+                        pg.wait_for_timeout(350)
+                        subraw = tmp / f"server-{sub}-{theme}.png"
+                        pg.screenshot(path=str(subraw), full_page=True)
+                        srcs = Image.open(subraw)
+                        hgt = min(panel_height(pg, f"server_panel_{sub}"), srcs.size[1])
+                        srcs.crop((0, 0, VIEWPORT["width"], hgt)).save(
+                            OUT / f"server-{sub}-{theme}.png", optimize=True)
+                        made += 1
+                    pg.click('button[data-server-tab="monitor"]')
+                    pg.wait_for_timeout(250)
                 if tab == "settings":
                     tops = pg.evaluate(
                         "() => [...document.querySelectorAll('#page_settings .set-sec')]"

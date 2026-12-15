@@ -11,7 +11,7 @@ _TPS_LINE = re.compile(
     re.I,
 )
 _FORGE_VALUES = rf"Mean tick time:\s*({_NUMBER})\s*ms\.\s*Mean TPS:\s*({_NUMBER})"
-_FORGE_OVERALL = re.compile(rf"(?<![A-Za-z])Overall:\s*{_FORGE_VALUES}[ \t]*$", re.I | re.M)
+_FORGE_OVERALL = re.compile(rf"(?<![A-Za-z])Overall[ \t]*:\s*{_FORGE_VALUES}[ \t]*$", re.I | re.M)
 _PAPER_MSPT = re.compile(
     r"^Server tick times\s*\(avg/min/max\)\s*from last 5s\s*,\s*10s\s*,\s*1m\s*[:：]\s*"
     rf"◴?\s*(?:{_NUMBER}/{_NUMBER}/{_NUMBER}\s*,\s*){{2}}"

@@ -1052,54 +1052,64 @@ def check_long_ban_list(scenario):
 
 
 def check_workflow_single_writer(scenario):
-    """P23：设置只读并指路，唯一写入口即时保存且不覆盖其他设置草稿。"""
+    """P23：两个页面共用即时保存，不覆盖其他设置草稿，批量保存不写这两项。"""
     scenario.workflow_config = {"agent_workflow_enabled": True, "enable_mc_workflow": False,
                                 "feedback_name": "原有反馈署名"}
     scenario.open()
     page = scenario.page
     page.locator('button.tab[data-page="settings"]').click()
     expect(page.locator("#cfg_feedback_name")).to_have_value("原有反馈署名")
-    for selector in ("#cfg_wf_enabled", "#cfg_wf_tool"):
-        expect(page.locator(selector), "P23 设置页两个工作流开关必须只读").to_be_disabled()
+    controls = ("#cfg_wf_enabled", "#cfg_wf_tool", "#sw_wf_enabled", "#sw_wf_tool")
+    for selector in controls[:2]:
+        expect(page.locator(selector), "P23 设置页两个工作流开关必须可操作").to_be_enabled()
+    expect(page.locator("#cfg_wf_save_hint")).to_contain_text("立即保存")
     expect(page.locator("#cfg_wf_enabled")).to_be_checked()
     expect(page.locator("#cfg_wf_tool")).not_to_be_checked()
     jump = page.locator("#cfg_wf_jump")
-    expect(jump, "P23 设置页必须提供工作流修改入口").to_be_visible()
-    expect(jump).to_contain_text("到工作流页修改")
+    expect(jump, "P23 设置页必须提供工作流详情入口").to_be_visible()
+    expect(jump).to_contain_text("查看工作流")
     draft = "不能因工作流开关丢失的署名草稿"
     page.locator("#cfg_feedback_name").fill(draft)
     settings_reads = scenario.settings_reads
-    jump.click()
-    expect(page.locator("#page_workflow"), "P23 跳转必须打开工作流页").to_be_visible()
-    expect(page.locator("#wf_refresh")).to_be_enabled()
-    expect(page.locator("#sw_wf_enabled")).to_be_checked()
-    expect(page.locator("#sw_wf_tool")).not_to_be_checked()
 
-    for selector, mirror, key, value in (
-        ("#sw_wf_enabled", "#cfg_wf_enabled", "agent_workflow_enabled", False),
-        ("#sw_wf_tool", "#cfg_wf_tool", "enable_mc_workflow", True),
-    ):
+    def toggle(selector, mirror, key, value):
         control = page.locator(selector)
-        expect(control, "P23 工作流页开关必须可写").to_be_enabled()
+        expect(control, "P23 开关必须可写").to_be_enabled()
         scenario.workflow_hold = True
+        before = len(scenario.settings_saves)
         with page.expect_request("**/settings/save"):
             page.locator("label.sw").filter(has=control).click()
-        for other in ("#sw_wf_enabled", "#sw_wf_tool"):
-            expect(page.locator(other), "P23 保存期间两开关必须共同禁用").to_be_disabled()
+        for other in controls:
+            assert page.locator(other).is_disabled(), "P23 保存期间两页开关必须共同禁用"
+        assert page.locator(mirror).is_checked() is value, "P23 保存中两页显示必须同步"
         assert len(scenario.workflow_held) == 1, "P23 一次切换只能提交一个保存请求"
         with page.expect_response("**/settings/save"):
             scenario.finish_workflow_save(*scenario.workflow_held.pop())
         scenario.workflow_hold = False
         expect(control).to_be_enabled()
+        assert len(scenario.settings_saves) == before + 1, "P23 一次切换只能提交一个保存请求"
         assert scenario.settings_saves[-1] == {key: value}, \
             f"P23 工作流切换必须单独提交对应开关：{scenario.settings_saves[-1]}"
         assert control.is_checked() is value, "P23 工作流开关保存后显示不符"
-        assert page.locator(mirror).is_checked() is value, "P23 设置页只读状态未同步"
+        assert page.locator(mirror).is_checked() is value, "P23 两页保存状态未同步"
         assert scenario.settings_reads == settings_reads, "P23 工作流保存不得重载整张设置表"
         expect(page.locator("#cfg_feedback_name"), "P23 工作流保存不得覆盖无关草稿").to_have_value(draft)
+
+    toggle("#cfg_wf_enabled", "#sw_wf_enabled", "agent_workflow_enabled", False)
+    expect(page.locator("#cfg_notice_top")).to_contain_text("工作流总开关已关闭并保存")
+    toggle("#cfg_wf_tool", "#sw_wf_tool", "enable_mc_workflow", True)
+    expect(page.locator("#cfg_notice_top")).to_contain_text("mc_workflow 工具已开启并保存")
+    jump.click()
+    expect(page.locator("#page_workflow"), "P23 跳转必须打开工作流页").to_be_visible()
+    expect(page.locator("#wf_refresh")).to_be_enabled()
+    expect(page.locator("#sw_wf_enabled")).not_to_be_checked()
+    expect(page.locator("#sw_wf_tool")).to_be_checked()
+    for enabled in (True, False):
+        toggle("#sw_wf_enabled", "#cfg_wf_enabled", "agent_workflow_enabled", enabled)
+        toggle("#sw_wf_tool", "#cfg_wf_tool", "enable_mc_workflow", not enabled)
     expect(page.locator("#wf_banner")).to_contain_text("agent_workflow_enabled")
     expect(page.locator("#cfg_wf_tip")).to_contain_text("工作流总开关")
-    assert "改动未保存" not in page.locator("#cfg_wf_tip").inner_text(), "P23 只读状态不得提示批量保存"
+    assert "改动未保存" not in page.locator("#cfg_wf_tip").inner_text(), "P23 即时保存后不得提示批量保存"
 
     page.reload()
     page.locator('button.tab[data-page="workflow"]').click()
@@ -1110,7 +1120,7 @@ def check_workflow_single_writer(scenario):
     expect(page.locator("#cfg_feedback_name")).to_have_value("原有反馈署名")
     expect(page.locator("#cfg_wf_enabled")).not_to_be_checked()
     expect(page.locator("#cfg_wf_tool")).to_be_checked()
-    # 即使 DOM 中只读展示被改写，批量保存也不得把它当成第二个写入口。
+    # 即使直接改写 DOM，批量保存也不得把它当成第二个写入口。
     page.locator("#cfg_wf_enabled").evaluate("el => { el.checked = true; }")
     page.locator("#cfg_wf_tool").evaluate("el => { el.checked = false; }")
     page.locator("#cfg_feedback_name").fill("正常批量设置")
@@ -1122,7 +1132,15 @@ def check_workflow_single_writer(scenario):
     assert scenario.workflow_config["agent_workflow_enabled"] is False \
         and scenario.workflow_config["enable_mc_workflow"] is True, "P23 批量保存改写了工作流状态"
     expect(page.locator("#cfg_feedback_name")).to_have_value("正常批量设置")
+    expect(page.locator("#cfg_wf_enabled")).not_to_be_checked()
+    expect(page.locator("#cfg_wf_tool")).to_be_checked()
     scenario.workflow_reject = True
+    with page.expect_response("**/settings/save"):
+        page.locator("#cfg_wf_tool + .sl").click()
+    expect(page.locator("#cfg_notice_top")).to_contain_text("模拟保存失败")
+    for item in ("#cfg_wf_tool", "#sw_wf_tool"):
+        assert page.locator(item).is_checked(), "P23 设置页写入被拒时两页必须回滚"
+        expect(page.locator(item)).to_be_enabled()
     page.locator("#cfg_wf_jump").click()
     expect(page.locator("#wf_refresh")).to_be_enabled()
     with page.expect_response("**/settings/save"):
@@ -1131,7 +1149,59 @@ def check_workflow_single_writer(scenario):
     expect(page.locator("#sw_wf_enabled")).not_to_be_checked()
     expect(page.locator("#sw_wf_enabled")).to_be_enabled()
     assert not scenario.errors, f"P23 页面异常：{scenario.errors}"
-    print("[PASS] P23 设置只读并跳转，工作流两开关单独保存、重载保留、草稿不丢、批量不覆写及失败回滚")
+    print("[PASS] P23 两页开关即时保存、重载保留、草稿不丢、批量不覆写及失败回滚")
+
+
+def check_workflow_replies(scenario):
+    """P23R：保存前发出的两个读取都不得覆盖新值，写盘失败不能显示保存成功。"""
+    key = "enable_mc_workflow"
+    scenario.workflow_config = {"agent_workflow_enabled": True, key: False}
+    page = scenario.page
+    page.goto(PAGE_URL)
+    page.locator('button.tab[data-page="workflow"]').click()
+    expect(page.locator("#wf_refresh")).to_be_enabled()
+    held_status, held_settings = [], []
+    page.route("**/workflow/status", lambda route: held_status.append(route), times=1)
+    page.route("**/settings", lambda route: held_settings.append(route), times=1)
+    with page.expect_request("**/workflow/status"):
+        page.locator("#wf_refresh").click()
+    with page.expect_request("**/settings"):
+        page.locator('button.tab[data-page="settings"]').click()
+    control = page.locator("#cfg_wf_tool")
+    mirror = page.locator("#sw_wf_tool")
+    notice = page.locator("#cfg_notice_top")
+    with page.expect_response("**/settings/save"):
+        page.locator("#cfg_wf_tool + .sl").click()
+    expect(control).to_be_enabled()
+    assert scenario.settings_saves == [{key: True}]
+    with page.expect_response("**/workflow/status"):
+        fulfill(held_status.pop(), dict(F.workflow_status(), tool_setting_enabled=False, tool_enabled=False))
+    page.wait_for_timeout(320)  # 等过工作流刷新指示的 280ms 最短显示时间
+    assert control.is_checked() and mirror.is_checked(), "P23R 迟到的工作流读取不得覆盖单项保存"
+    old = F.settings()
+    old["settings"].update(agent_workflow_enabled=True, enable_mc_workflow=False, feedback_name="旧设置已返回")
+    fulfill(held_settings.pop(), old)
+    expect(page.locator("#cfg_feedback_name")).to_have_value("旧设置已返回")
+    assert control.is_checked() and mirror.is_checked(), "P23R 迟到的设置读取不得覆盖单项保存"
+
+    def disk_error(route):
+        scenario.workflow_config[key] = False
+        fulfill(route, {"ok": True, "applied": {key: False}, "config_saved": False, "save_warning": "磁盘已满"})
+
+    page.route("**/settings/save", disk_error, times=1)
+    with page.expect_response("**/settings/save"):
+        page.locator("#cfg_wf_tool + .sl").click()
+    expect(control).to_be_enabled()
+    assert "磁盘已满" in notice.inner_text() and "err" in notice.get_attribute("class"), \
+        "P23R 落盘失败必须显示错误"
+    assert not control.is_checked() and not mirror.is_checked(), "P23R 写盘失败仍要反映内存中的生效值"
+    page.route("**/settings/save", lambda route: fulfill(route, {"ok": True, "applied": {}, "ignored": [key]}), times=1)
+    with page.expect_response("**/settings/save"):
+        page.locator("#cfg_wf_tool + .sl").click()
+    expect(control).to_be_enabled()
+    assert "未确认" in notice.inner_text() and not control.is_checked() and not mirror.is_checked(), \
+        "P23R 未接受的字段必须回滚并提示"
+    print("[PASS] P23R 延迟读取、落盘告警和忽略字段")
 
 
 def check_workflow_history(scenario):
@@ -1364,14 +1434,108 @@ def check_remote_ban_details(scenario):
     print("[PASS] V50 异地封禁详情按来源展示，旧版空名单与黏连回包保留各自状态")
 
 
-CASES = {"P1": check_four_states, "P6": check_permission, "P8": check_disabled,
+def check_workflow_navigation(scenario):
+    """长短提示切换后留在工作流，用户主动上滚或点击时照常切换分组。"""
+    scenario.workflow_config = {"agent_workflow_enabled": True, "enable_mc_workflow": True}
+    page = scenario.page
+    page.set_viewport_size({"width": 1920, "height": 1080})
+    page.goto(PAGE_URL)
+    page.locator('button.tab[data-page="settings"]').click()
+    expect(page.locator("#cfg_wf_tool")).to_be_enabled()
+    # 等页内折叠和入场动画完成。上方内容还在收起时浏览器会自动补偿 scrollY。
+    page.wait_for_function("""() => !document.querySelector('#page_settings').getAnimations({subtree:true})
+        .some(a => a.playState === 'running' && Number.isFinite(a.effect.getComputedTiming().endTime))""")
+    nav = page.locator("#settings_nav button")
+
+    def state():
+        # 等 ResizeObserver 和它调度的下一帧都处理完，避免只测到保存前的旧高亮。
+        return page.evaluate("""async () => {
+          for(let i=0;i<3;i++) await new Promise(requestAnimationFrame);
+          return [document.querySelector('#settings_nav [aria-current]')?.textContent,
+                  scrollY, document.documentElement.scrollHeight - innerHeight - scrollY];
+        }""")
+
+    for key in ("enabled", "tool"):
+        if key == "enabled":
+            nav.last.click()
+            page.wait_for_function("document.documentElement.scrollHeight - innerHeight - scrollY <= 2", timeout=3000)
+        else:
+            page.evaluate("window.scrollTo(0,document.documentElement.scrollHeight)")
+        active, y, remaining = state()
+        assert active == "工作流" and abs(remaining) <= 2
+        for checked in (False, True):
+            with page.expect_response("**/settings/save"):
+                page.locator(f"#cfg_wf_{key} + .sl").click()
+            control = page.locator(f"#cfg_wf_{key}")
+            expect(control).to_be_enabled()
+            assert control.is_checked() is checked
+            active, after, remaining = state()
+            if not checked:
+                assert remaining > 2, "测试必须覆盖说明展开后离开绝对页底的情形"
+            assert active == "工作流" and abs(after - y) <= 1, "D14 提示高度变化不得挪动工作流高亮或滚动位置"
+        page.evaluate("window.scrollBy(0,-100)")
+        assert state()[0] == "外观", "D15 主动上滚须恢复外观高亮"
+
+    # 高视口下两段同时完整可见，点选它们时可能根本不触发 scroll。
+    page.set_viewport_size({"width": 1920, "height": 2400})
+    state()
+    for label in ("工作流", "外观", "工作流"):
+        nav.filter(has_text=label).click()
+        # 滚动期间导航会提前选中目的地，必须等卡片到位后再判断共用页底的归属。
+        heading = f'.set-sec[data-short="{label}"]'
+        page.locator(f"{heading} + .section-arrival, {heading} + .grid > .section-arrival").first.wait_for(timeout=3000)
+        assert state()[0] == label, "D16 共用页底时须高亮实际点选的分组"
+    print("[PASS] D14–D16 工作流说明增减、主动上滚、同位置分组切换")
+
+
+def check_roster_filter(scenario):
+    page = scenario.page
+    scenario.online = dict(ONLINE_OK, players=["Alex", "Juniper_92", "Moss"], online=3)
+    scenario.whitelist = {"state": "ok", "players": ["Steve", "Alex"]}
+    page.goto(PAGE_URL)
+    page.get_by_role("button", name="管理玩家", exact=True).click()
+    online = page.locator("#sv_players .player-row:visible .ply")
+    whitelist = page.locator("#sv_whitelist .player-row:visible")
+    expect(online).to_have_count(3)
+    expect(whitelist).to_have_count(2)
+    # 同一帧量两列，避免两次跨进程读取之间入场动画已推进。
+    cards = page.locator("#server_panel_players > .card:first-child, #sv_whitelist_card")
+    bounds = "cards => cards.map(card => card.getBoundingClientRect().toJSON())"
+    a, b = cards.evaluate_all(bounds)
+    assert abs(a["y"] - b["y"]) < 2 and a["x"] + a["width"] <= b["x"], "D3 桌面名单应并排显示"
+
+    query = page.locator("#roster_filter")
+    query.fill(" aLeX ")
+    assert online.all_text_contents() == ["Alex"], "D1 在线名单应按玩家 ID 筛选"
+    expect(whitelist).to_have_count(1)
+    expect(whitelist).to_contain_text("Alex")
+    expect(page.locator("#roster_count")).to_have_text("在线 1/3 · 白名单 1/2")
+    scenario.online = dict(ONLINE_OK, players=["Moss"])
+    scenario.refresh()
+    expect(page.locator("#roster_no_results")).to_be_visible()
+    expect(online).to_have_count(0)
+    expect(page.locator("#sv_ban_rows")).to_contain_text("Steve")
+    query.fill("")
+    expect(online).to_have_text(["Moss"])
+    expect(whitelist).to_have_count(2)
+    page.set_viewport_size({"width": 320, "height": 844})
+    a, b = cards.evaluate_all(bounds)
+    assert a["y"] + a["height"] <= b["y"] and page.evaluate(
+        "document.documentElement.scrollWidth <= innerWidth"), "D3 窄屏名单应上下排列且无横向滚动"
+    assert not scenario.posts and not scenario.batch_posts, "D1 筛选不得触发管理操作"
+    print("[PASS] D1 D3 名单筛选、刷新和响应式排列")
+
+
+CASES = {"D1": check_roster_filter, "D14": check_workflow_navigation,
+         "P1": check_four_states, "P6": check_permission, "P8": check_disabled,
          "F4": check_unconfirmed_online,
          "P9": check_no_ip, "P10": check_rejection, "P11": check_ban_rendering, "P12": check_unban,
          "G1": check_verified_banlist,
          "P14": check_manual_ban, "P15": check_player_ip, "P16": check_online_actions,
          "WL": check_whitelist_management,
          "P18": check_console_notice, "P20": check_single_color_card,
-         "P21": check_invalid_ip_bans, "P23": check_workflow_single_writer, "P24": check_workflow_history,
+         "P21": check_invalid_ip_bans, "P23": check_workflow_single_writer, "P23R": check_workflow_replies,
+         "P24": check_workflow_history,
          "P25": check_ip_ban_audit,
          "R5": check_long_ban_list, "J5": check_remote_ip_search, "J7": check_ip_search_details,
          "AV6": check_player_avatars,

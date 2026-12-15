@@ -15,8 +15,11 @@ ID，用例仍全绿）。
 CI 与运行时都据此判断「某个名字到底能不能 give」，不再需要作者机器上有 jar，
 也不再靠人脑记忆猜注册名。
 
-抽取方法（两代都按「显式注册 + 方块物品注册」两面取，缺一面都不完整）
+抽取方法（显式注册 + 方块物品注册）
 ==================================================================
+* 1.8.9 / 1.9.4 —— 只对校过 SHA-256 的原版 jar 在临时目录执行 Bootstrap，
+  分别遍历 Item 和 Block 注册表，直接读物品的注册名、数值 ID 与堆叠上限。
+  需 JDK 8。只在维护快照时运行，插件本身不执行服务端 jar。
 * 1.12.2 —— ``ain``（Item 类）：``ain.a(<id>, "<name>", <expr>)`` 是显式注册；
   ``ain.t()`` 段把方块注册成 ItemBlock（``ain.a(aox.<field>, <expr>)`` /
   ``ain.b(aox.<field>)``），方块名从 ``aox`` 的字段→注册名映射取。
@@ -85,6 +88,18 @@ EXTRACTOR_VERSION = 1
 #: 每代的抽取参数（类名、调用名、字段名、设置器名、来源 jar 指纹）。
 #: ``jar_sha256`` 是**固定值**：靶场 jar 换了版本 / 被打过补丁，快照就不该继续用。
 GENERATIONS = {
+    "1.8.9": {
+        "jar_rel": "1.8.9/server.jar",
+        "jar_sha256": "c18e4245073aaff580eb7359902f0251436568b1647a9e443a924cdb73fa8312",
+        "bootstrap": "kb", "item_class": "zw", "item_registry": "e",
+        "block_registry_class": "afh", "block_registry": "c", "name": "c", "id": "b",
+    },
+    "1.9.4": {
+        "jar_rel": "1.9.4/server.jar",
+        "jar_sha256": "13fea7aa10d804dd14ed7ebde2493dc64c7d3c8173369309bd7f6ea4c0ea40ad",
+        "bootstrap": "ko", "item_class": "ado", "item_registry": "g",
+        "block_registry_class": "ajt", "block_registry": "h", "name": "b", "id": "a",
+    },
     "1.12.2": {
         "jar_rel": "1.12.2-forge/minecraft_server.1.12.2.jar",
         "jar_sha256": "fe1f9274e6dad9191bf6e6e8e36ee6ebc737f373603df0946aafcded0d53167e",
@@ -317,6 +332,56 @@ def _strip(value: str) -> str:
     return value.strip().strip('"')
 
 
+def _read_registered_items(gen: str, jar_path: Path, workdir: Path) -> dict:
+    """仅由 extract 在原版 jar 指纹匹配后调用。临时目录隔离日志和类文件。"""
+    cfg = GENERATIONS[gen]
+    item, block = cfg["item_class"], cfg["block_registry_class"]
+    ir, br = item + "." + cfg["item_registry"], block + "." + cfg["block_registry"]
+    java = workdir / "ReadRegistry.java"
+    java.write_text(f"""
+import java.io.PrintWriter;
+public class ReadRegistry {{
+    public static void main(String[] args) throws Exception {{
+        {cfg['bootstrap']}.c();
+        try (PrintWriter out = new PrintWriter("registry.tsv", "UTF-8")) {{
+            for ({block} b : {br})
+                out.println({br}.{cfg['name']}(b));
+            for ({item} i : {ir})
+                out.println({ir}.{cfg['name']}(i) + "\\t" + {ir}.{cfg['id']}(i) + "\\t" + i.j());
+        }}
+    }}
+}}
+""", encoding="ascii")
+    subprocess.run(["javac", "-proc:none", "-cp", str(jar_path), java.name], cwd=workdir,
+                   check=True, timeout=60, **no_window_kw())
+    subprocess.run(["java", "-cp", os.pathsep.join((".", str(jar_path))), "ReadRegistry"],
+                   cwd=workdir, check=True, timeout=60, **no_window_kw())
+    blocks, items, stacks = set(), {}, {}
+    for line in (workdir / "registry.tsv").read_text(encoding="utf-8").splitlines():
+        key, *values = line.split("\t")
+        if not re.fullmatch("minecraft:[a-z0-9_]+", key):
+            raise ValueError(key)
+        name = key.split(":")[1]
+        if not values:
+            blocks.add(name)
+            continue
+        num, limit = map(int, values)
+        if name in items or not 1 <= limit <= 64:
+            raise ValueError(line)
+        items[name] = {"id": num, "max": limit}
+        stacks[str(limit)] = stacks.get(str(limit), 0) + 1
+    if not blocks or items.get("diamond") != {"id": 264, "max": 64}:
+        raise ValueError(f"{gen} 注册表不完整")
+    return {
+        "mc": gen, "generation": "legacy_preflatten", "default_max": DEFAULT_MAX,
+        "items": items, "blocks_only": sorted(blocks - items.keys()),
+        "counts": {"items": len(items), "blocks": len(blocks), "max_stacks": stacks},
+        "source": {"jar": jar_path.name, "jar_sha256": cfg["jar_sha256"],
+                   "extractor": EXTRACTOR, "command": f"python {EXTRACTOR} --mc {gen}",
+                   "method": "Bootstrap 后遍历 Item 与 Block 注册表并读取 Item 堆叠上限"},
+    }
+
+
 def extract(gen: str, workdir: Path) -> dict:
     cfg = GENERATIONS[gen]
     jar_path = MATRIX / cfg["jar_rel"]
@@ -328,6 +393,8 @@ def extract(gen: str, workdir: Path) -> dict:
         raise RuntimeError(f"{gen} 的 jar 指纹不符：期望 {cfg['jar_sha256']}，实际 {sha}"
                            "（换过版本就请先更新 GENERATIONS 里的期望值并重新复核）")
 
+    if "bootstrap" in cfg:
+        return _read_registered_items(gen, jar_path.resolve(), workdir)
     item_src = jar.source(cfg["item_class"])
     if not item_src:
         raise RuntimeError(f"{gen}: 抽不到 Item 类 {cfg['item_class']}")
@@ -476,11 +543,11 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="旧版 Item 注册表快照生成 / 复验")
     ap.add_argument("--check", action="store_true", help="只复验：现快照 vs 现 jar")
     ap.add_argument("--canary", action="store_true", help="打印关键对照项")
-    ap.add_argument("--mc", default="", help="只处理某一代（1.7.10 / 1.12.2）")
+    ap.add_argument("--mc", choices=sorted(GENERATIONS), help="只处理一个版本")
     args = ap.parse_args(argv)
 
-    gens = [args.mc] if args.mc else ["1.7.10", "1.12.2"]
-    if not CFR.exists():
+    gens = [args.mc] if args.mc else list(GENERATIONS)
+    if any("bootstrap" not in GENERATIONS[g] for g in gens) and not CFR.exists():
         print(f"[FAIL] 反编译器不在：{CFR}", file=sys.stderr)
         return 2
     if shutil.which("java") is None:
@@ -495,8 +562,7 @@ def main(argv: list[str] | None = None) -> int:
             path = OUT_DIR / f"items_{gen}.json"
             dist = {k: v for k, v in sorted(data["counts"]["max_stacks"].items(),
                                             key=lambda kv: -int(kv[0]))}
-            print(f"[ok] {gen}：Item {data['counts']['items']} 枚"
-                  f"（显式 {data['counts']['explicit']} + 方块物品 {data['counts']['block_items']}）、"
+            print(f"[ok] {gen}：Item {data['counts']['items']} 枚、"
                   f"方块 {data['counts']['blocks']} 枚、堆叠分布 {dist}")
             if args.check:
                 if not path.exists():

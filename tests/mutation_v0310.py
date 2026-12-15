@@ -46,9 +46,9 @@ MUTATIONS = (
         "P22 查询和引号中的命令文字不可触发写操作提示", CONSOLE_TEST, CONSOLE_CASE,
     ),
     Mutation(
-        "P23", "将设置页总开关恢复为可编辑", HTML,
-        'id="cfg_wf_enabled" disabled', 'id="cfg_wf_enabled"',
-        "P23 设置页两个工作流开关必须只读", UI_TEST, "P23",
+        "P23", "设置页工作流开关读完配置仍禁用", HTML,
+        'control.disabled = wfSaving;', 'control.disabled = wfSaving || control.id.startsWith("cfg_wf_");',
+        "P23 设置页两个工作流开关必须可操作", UI_TEST, "P23",
     ),
     Mutation(
         "P23", "设置页批量保存重新写入工作流总开关", HTML,
@@ -65,7 +65,33 @@ MUTATIONS = (
     Mutation(
         "P23", "保存过程中仍可再次操作开关", HTML,
         "  for(const control of controls) control.disabled = true;", "",
-        "P23 保存期间两开关必须共同禁用", UI_TEST, "P23",
+        "P23 保存期间两页开关必须共同禁用", UI_TEST, "P23",
+    ),
+    Mutation(
+        "P23", "写入被拒只回滚工作流页", HTML,
+        "for(const control of wfSwitches[key]) control.checked = !checked;",
+        "wfSwitches[key][0].checked = !checked;",
+        "P23 设置页写入被拒时两页必须回滚", UI_TEST, "P23",
+    ),
+    Mutation(
+        "P23R", "迟到的设置表覆盖工作流开关", HTML,
+        "if(switchRevision === wfRevision && r.ok && r.settings &&", "if(r.ok && r.settings &&",
+        "P23R 迟到的设置读取不得覆盖单项保存", UI_TEST, "P23R",
+    ),
+    Mutation(
+        "P23R", "漏掉写入使旧请求失效的步骤", HTML,
+        "  ++wfRevision;", "",
+        "P23R 迟到的工作流读取不得覆盖单项保存", UI_TEST, "P23R",
+    ),
+    Mutation(
+        "P23R", "写盘失败误报为保存成功", HTML,
+        "if(r.config_saved === false || r.save_warning){", "if(false){",
+        "P23R 落盘失败必须显示错误", UI_TEST, "P23R",
+    ),
+    Mutation(
+        "P23R", "忽略后端未接受的开关", HTML,
+        "if(!r?.ok || r.ignored?.includes(key) || !Object.hasOwn(r.applied || {}, key)){", "if(!r?.ok){",
+        "P23R 未接受的字段必须回滚并提示", UI_TEST, "P23R",
     ),
     Mutation(
         "P24", "跳过最近任务持久化", WORKFLOW,

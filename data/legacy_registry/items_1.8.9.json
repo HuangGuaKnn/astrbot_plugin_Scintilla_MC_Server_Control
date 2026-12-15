@@ -1,0 +1,1405 @@
+{
+ "blocks_only": [
+  "air",
+  "carrots",
+  "cocoa",
+  "daylight_detector_inverted",
+  "double_stone_slab",
+  "double_stone_slab2",
+  "double_wooden_slab",
+  "end_portal",
+  "fire",
+  "flowing_lava",
+  "flowing_water",
+  "lava",
+  "lit_redstone_lamp",
+  "lit_redstone_ore",
+  "melon_stem",
+  "piston_extension",
+  "piston_head",
+  "portal",
+  "potatoes",
+  "powered_comparator",
+  "powered_repeater",
+  "pumpkin_stem",
+  "redstone_wire",
+  "standing_banner",
+  "standing_sign",
+  "tripwire",
+  "unlit_redstone_torch",
+  "unpowered_comparator",
+  "unpowered_repeater",
+  "wall_banner",
+  "wall_sign",
+  "water"
+ ],
+ "counts": {
+  "blocks": 198,
+  "items": 337,
+  "max_stacks": {
+   "1": 83,
+   "16": 8,
+   "64": 246
+  }
+ },
+ "default_max": 64,
+ "generation": "legacy_preflatten",
+ "items": {
+  "acacia_door": {
+   "id": 430,
+   "max": 64
+  },
+  "acacia_fence": {
+   "id": 192,
+   "max": 64
+  },
+  "acacia_fence_gate": {
+   "id": 187,
+   "max": 64
+  },
+  "acacia_stairs": {
+   "id": 163,
+   "max": 64
+  },
+  "activator_rail": {
+   "id": 157,
+   "max": 64
+  },
+  "anvil": {
+   "id": 145,
+   "max": 64
+  },
+  "apple": {
+   "id": 260,
+   "max": 64
+  },
+  "armor_stand": {
+   "id": 416,
+   "max": 16
+  },
+  "arrow": {
+   "id": 262,
+   "max": 64
+  },
+  "baked_potato": {
+   "id": 393,
+   "max": 64
+  },
+  "banner": {
+   "id": 425,
+   "max": 16
+  },
+  "barrier": {
+   "id": 166,
+   "max": 64
+  },
+  "beacon": {
+   "id": 138,
+   "max": 64
+  },
+  "bed": {
+   "id": 355,
+   "max": 1
+  },
+  "bedrock": {
+   "id": 7,
+   "max": 64
+  },
+  "beef": {
+   "id": 363,
+   "max": 64
+  },
+  "birch_door": {
+   "id": 428,
+   "max": 64
+  },
+  "birch_fence": {
+   "id": 189,
+   "max": 64
+  },
+  "birch_fence_gate": {
+   "id": 184,
+   "max": 64
+  },
+  "birch_stairs": {
+   "id": 135,
+   "max": 64
+  },
+  "blaze_powder": {
+   "id": 377,
+   "max": 64
+  },
+  "blaze_rod": {
+   "id": 369,
+   "max": 64
+  },
+  "boat": {
+   "id": 333,
+   "max": 1
+  },
+  "bone": {
+   "id": 352,
+   "max": 64
+  },
+  "book": {
+   "id": 340,
+   "max": 64
+  },
+  "bookshelf": {
+   "id": 47,
+   "max": 64
+  },
+  "bow": {
+   "id": 261,
+   "max": 1
+  },
+  "bowl": {
+   "id": 281,
+   "max": 64
+  },
+  "bread": {
+   "id": 297,
+   "max": 64
+  },
+  "brewing_stand": {
+   "id": 379,
+   "max": 64
+  },
+  "brick": {
+   "id": 336,
+   "max": 64
+  },
+  "brick_block": {
+   "id": 45,
+   "max": 64
+  },
+  "brick_stairs": {
+   "id": 108,
+   "max": 64
+  },
+  "brown_mushroom": {
+   "id": 39,
+   "max": 64
+  },
+  "brown_mushroom_block": {
+   "id": 99,
+   "max": 64
+  },
+  "bucket": {
+   "id": 325,
+   "max": 16
+  },
+  "cactus": {
+   "id": 81,
+   "max": 64
+  },
+  "cake": {
+   "id": 354,
+   "max": 1
+  },
+  "carpet": {
+   "id": 171,
+   "max": 64
+  },
+  "carrot": {
+   "id": 391,
+   "max": 64
+  },
+  "carrot_on_a_stick": {
+   "id": 398,
+   "max": 1
+  },
+  "cauldron": {
+   "id": 380,
+   "max": 64
+  },
+  "chainmail_boots": {
+   "id": 305,
+   "max": 1
+  },
+  "chainmail_chestplate": {
+   "id": 303,
+   "max": 1
+  },
+  "chainmail_helmet": {
+   "id": 302,
+   "max": 1
+  },
+  "chainmail_leggings": {
+   "id": 304,
+   "max": 1
+  },
+  "chest": {
+   "id": 54,
+   "max": 64
+  },
+  "chest_minecart": {
+   "id": 342,
+   "max": 1
+  },
+  "chicken": {
+   "id": 365,
+   "max": 64
+  },
+  "clay": {
+   "id": 82,
+   "max": 64
+  },
+  "clay_ball": {
+   "id": 337,
+   "max": 64
+  },
+  "clock": {
+   "id": 347,
+   "max": 64
+  },
+  "coal": {
+   "id": 263,
+   "max": 64
+  },
+  "coal_block": {
+   "id": 173,
+   "max": 64
+  },
+  "coal_ore": {
+   "id": 16,
+   "max": 64
+  },
+  "cobblestone": {
+   "id": 4,
+   "max": 64
+  },
+  "cobblestone_wall": {
+   "id": 139,
+   "max": 64
+  },
+  "command_block": {
+   "id": 137,
+   "max": 64
+  },
+  "command_block_minecart": {
+   "id": 422,
+   "max": 1
+  },
+  "comparator": {
+   "id": 404,
+   "max": 64
+  },
+  "compass": {
+   "id": 345,
+   "max": 64
+  },
+  "cooked_beef": {
+   "id": 364,
+   "max": 64
+  },
+  "cooked_chicken": {
+   "id": 366,
+   "max": 64
+  },
+  "cooked_fish": {
+   "id": 350,
+   "max": 64
+  },
+  "cooked_mutton": {
+   "id": 424,
+   "max": 64
+  },
+  "cooked_porkchop": {
+   "id": 320,
+   "max": 64
+  },
+  "cooked_rabbit": {
+   "id": 412,
+   "max": 64
+  },
+  "cookie": {
+   "id": 357,
+   "max": 64
+  },
+  "crafting_table": {
+   "id": 58,
+   "max": 64
+  },
+  "dark_oak_door": {
+   "id": 431,
+   "max": 64
+  },
+  "dark_oak_fence": {
+   "id": 191,
+   "max": 64
+  },
+  "dark_oak_fence_gate": {
+   "id": 186,
+   "max": 64
+  },
+  "dark_oak_stairs": {
+   "id": 164,
+   "max": 64
+  },
+  "daylight_detector": {
+   "id": 151,
+   "max": 64
+  },
+  "deadbush": {
+   "id": 32,
+   "max": 64
+  },
+  "detector_rail": {
+   "id": 28,
+   "max": 64
+  },
+  "diamond": {
+   "id": 264,
+   "max": 64
+  },
+  "diamond_axe": {
+   "id": 279,
+   "max": 1
+  },
+  "diamond_block": {
+   "id": 57,
+   "max": 64
+  },
+  "diamond_boots": {
+   "id": 313,
+   "max": 1
+  },
+  "diamond_chestplate": {
+   "id": 311,
+   "max": 1
+  },
+  "diamond_helmet": {
+   "id": 310,
+   "max": 1
+  },
+  "diamond_hoe": {
+   "id": 293,
+   "max": 1
+  },
+  "diamond_horse_armor": {
+   "id": 419,
+   "max": 1
+  },
+  "diamond_leggings": {
+   "id": 312,
+   "max": 1
+  },
+  "diamond_ore": {
+   "id": 56,
+   "max": 64
+  },
+  "diamond_pickaxe": {
+   "id": 278,
+   "max": 1
+  },
+  "diamond_shovel": {
+   "id": 277,
+   "max": 1
+  },
+  "diamond_sword": {
+   "id": 276,
+   "max": 1
+  },
+  "dirt": {
+   "id": 3,
+   "max": 64
+  },
+  "dispenser": {
+   "id": 23,
+   "max": 64
+  },
+  "double_plant": {
+   "id": 175,
+   "max": 64
+  },
+  "dragon_egg": {
+   "id": 122,
+   "max": 64
+  },
+  "dropper": {
+   "id": 158,
+   "max": 64
+  },
+  "dye": {
+   "id": 351,
+   "max": 64
+  },
+  "egg": {
+   "id": 344,
+   "max": 16
+  },
+  "emerald": {
+   "id": 388,
+   "max": 64
+  },
+  "emerald_block": {
+   "id": 133,
+   "max": 64
+  },
+  "emerald_ore": {
+   "id": 129,
+   "max": 64
+  },
+  "enchanted_book": {
+   "id": 403,
+   "max": 1
+  },
+  "enchanting_table": {
+   "id": 116,
+   "max": 64
+  },
+  "end_portal_frame": {
+   "id": 120,
+   "max": 64
+  },
+  "end_stone": {
+   "id": 121,
+   "max": 64
+  },
+  "ender_chest": {
+   "id": 130,
+   "max": 64
+  },
+  "ender_eye": {
+   "id": 381,
+   "max": 64
+  },
+  "ender_pearl": {
+   "id": 368,
+   "max": 16
+  },
+  "experience_bottle": {
+   "id": 384,
+   "max": 64
+  },
+  "farmland": {
+   "id": 60,
+   "max": 64
+  },
+  "feather": {
+   "id": 288,
+   "max": 64
+  },
+  "fence": {
+   "id": 85,
+   "max": 64
+  },
+  "fence_gate": {
+   "id": 107,
+   "max": 64
+  },
+  "fermented_spider_eye": {
+   "id": 376,
+   "max": 64
+  },
+  "filled_map": {
+   "id": 358,
+   "max": 64
+  },
+  "fire_charge": {
+   "id": 385,
+   "max": 64
+  },
+  "firework_charge": {
+   "id": 402,
+   "max": 64
+  },
+  "fireworks": {
+   "id": 401,
+   "max": 64
+  },
+  "fish": {
+   "id": 349,
+   "max": 64
+  },
+  "fishing_rod": {
+   "id": 346,
+   "max": 1
+  },
+  "flint": {
+   "id": 318,
+   "max": 64
+  },
+  "flint_and_steel": {
+   "id": 259,
+   "max": 1
+  },
+  "flower_pot": {
+   "id": 390,
+   "max": 64
+  },
+  "furnace": {
+   "id": 61,
+   "max": 64
+  },
+  "furnace_minecart": {
+   "id": 343,
+   "max": 1
+  },
+  "ghast_tear": {
+   "id": 370,
+   "max": 64
+  },
+  "glass": {
+   "id": 20,
+   "max": 64
+  },
+  "glass_bottle": {
+   "id": 374,
+   "max": 64
+  },
+  "glass_pane": {
+   "id": 102,
+   "max": 64
+  },
+  "glowstone": {
+   "id": 89,
+   "max": 64
+  },
+  "glowstone_dust": {
+   "id": 348,
+   "max": 64
+  },
+  "gold_block": {
+   "id": 41,
+   "max": 64
+  },
+  "gold_ingot": {
+   "id": 266,
+   "max": 64
+  },
+  "gold_nugget": {
+   "id": 371,
+   "max": 64
+  },
+  "gold_ore": {
+   "id": 14,
+   "max": 64
+  },
+  "golden_apple": {
+   "id": 322,
+   "max": 64
+  },
+  "golden_axe": {
+   "id": 286,
+   "max": 1
+  },
+  "golden_boots": {
+   "id": 317,
+   "max": 1
+  },
+  "golden_carrot": {
+   "id": 396,
+   "max": 64
+  },
+  "golden_chestplate": {
+   "id": 315,
+   "max": 1
+  },
+  "golden_helmet": {
+   "id": 314,
+   "max": 1
+  },
+  "golden_hoe": {
+   "id": 294,
+   "max": 1
+  },
+  "golden_horse_armor": {
+   "id": 418,
+   "max": 1
+  },
+  "golden_leggings": {
+   "id": 316,
+   "max": 1
+  },
+  "golden_pickaxe": {
+   "id": 285,
+   "max": 1
+  },
+  "golden_rail": {
+   "id": 27,
+   "max": 64
+  },
+  "golden_shovel": {
+   "id": 284,
+   "max": 1
+  },
+  "golden_sword": {
+   "id": 283,
+   "max": 1
+  },
+  "grass": {
+   "id": 2,
+   "max": 64
+  },
+  "gravel": {
+   "id": 13,
+   "max": 64
+  },
+  "gunpowder": {
+   "id": 289,
+   "max": 64
+  },
+  "hardened_clay": {
+   "id": 172,
+   "max": 64
+  },
+  "hay_block": {
+   "id": 170,
+   "max": 64
+  },
+  "heavy_weighted_pressure_plate": {
+   "id": 148,
+   "max": 64
+  },
+  "hopper": {
+   "id": 154,
+   "max": 64
+  },
+  "hopper_minecart": {
+   "id": 408,
+   "max": 1
+  },
+  "ice": {
+   "id": 79,
+   "max": 64
+  },
+  "iron_axe": {
+   "id": 258,
+   "max": 1
+  },
+  "iron_bars": {
+   "id": 101,
+   "max": 64
+  },
+  "iron_block": {
+   "id": 42,
+   "max": 64
+  },
+  "iron_boots": {
+   "id": 309,
+   "max": 1
+  },
+  "iron_chestplate": {
+   "id": 307,
+   "max": 1
+  },
+  "iron_door": {
+   "id": 330,
+   "max": 64
+  },
+  "iron_helmet": {
+   "id": 306,
+   "max": 1
+  },
+  "iron_hoe": {
+   "id": 292,
+   "max": 1
+  },
+  "iron_horse_armor": {
+   "id": 417,
+   "max": 1
+  },
+  "iron_ingot": {
+   "id": 265,
+   "max": 64
+  },
+  "iron_leggings": {
+   "id": 308,
+   "max": 1
+  },
+  "iron_ore": {
+   "id": 15,
+   "max": 64
+  },
+  "iron_pickaxe": {
+   "id": 257,
+   "max": 1
+  },
+  "iron_shovel": {
+   "id": 256,
+   "max": 1
+  },
+  "iron_sword": {
+   "id": 267,
+   "max": 1
+  },
+  "iron_trapdoor": {
+   "id": 167,
+   "max": 64
+  },
+  "item_frame": {
+   "id": 389,
+   "max": 64
+  },
+  "jukebox": {
+   "id": 84,
+   "max": 64
+  },
+  "jungle_door": {
+   "id": 429,
+   "max": 64
+  },
+  "jungle_fence": {
+   "id": 190,
+   "max": 64
+  },
+  "jungle_fence_gate": {
+   "id": 185,
+   "max": 64
+  },
+  "jungle_stairs": {
+   "id": 136,
+   "max": 64
+  },
+  "ladder": {
+   "id": 65,
+   "max": 64
+  },
+  "lapis_block": {
+   "id": 22,
+   "max": 64
+  },
+  "lapis_ore": {
+   "id": 21,
+   "max": 64
+  },
+  "lava_bucket": {
+   "id": 327,
+   "max": 1
+  },
+  "lead": {
+   "id": 420,
+   "max": 64
+  },
+  "leather": {
+   "id": 334,
+   "max": 64
+  },
+  "leather_boots": {
+   "id": 301,
+   "max": 1
+  },
+  "leather_chestplate": {
+   "id": 299,
+   "max": 1
+  },
+  "leather_helmet": {
+   "id": 298,
+   "max": 1
+  },
+  "leather_leggings": {
+   "id": 300,
+   "max": 1
+  },
+  "leaves": {
+   "id": 18,
+   "max": 64
+  },
+  "leaves2": {
+   "id": 161,
+   "max": 64
+  },
+  "lever": {
+   "id": 69,
+   "max": 64
+  },
+  "light_weighted_pressure_plate": {
+   "id": 147,
+   "max": 64
+  },
+  "lit_furnace": {
+   "id": 62,
+   "max": 64
+  },
+  "lit_pumpkin": {
+   "id": 91,
+   "max": 64
+  },
+  "log": {
+   "id": 17,
+   "max": 64
+  },
+  "log2": {
+   "id": 162,
+   "max": 64
+  },
+  "magma_cream": {
+   "id": 378,
+   "max": 64
+  },
+  "map": {
+   "id": 395,
+   "max": 64
+  },
+  "melon": {
+   "id": 360,
+   "max": 64
+  },
+  "melon_block": {
+   "id": 103,
+   "max": 64
+  },
+  "melon_seeds": {
+   "id": 362,
+   "max": 64
+  },
+  "milk_bucket": {
+   "id": 335,
+   "max": 1
+  },
+  "minecart": {
+   "id": 328,
+   "max": 1
+  },
+  "mob_spawner": {
+   "id": 52,
+   "max": 64
+  },
+  "monster_egg": {
+   "id": 97,
+   "max": 64
+  },
+  "mossy_cobblestone": {
+   "id": 48,
+   "max": 64
+  },
+  "mushroom_stew": {
+   "id": 282,
+   "max": 1
+  },
+  "mutton": {
+   "id": 423,
+   "max": 64
+  },
+  "mycelium": {
+   "id": 110,
+   "max": 64
+  },
+  "name_tag": {
+   "id": 421,
+   "max": 64
+  },
+  "nether_brick": {
+   "id": 112,
+   "max": 64
+  },
+  "nether_brick_fence": {
+   "id": 113,
+   "max": 64
+  },
+  "nether_brick_stairs": {
+   "id": 114,
+   "max": 64
+  },
+  "nether_star": {
+   "id": 399,
+   "max": 64
+  },
+  "nether_wart": {
+   "id": 372,
+   "max": 64
+  },
+  "netherbrick": {
+   "id": 405,
+   "max": 64
+  },
+  "netherrack": {
+   "id": 87,
+   "max": 64
+  },
+  "noteblock": {
+   "id": 25,
+   "max": 64
+  },
+  "oak_stairs": {
+   "id": 53,
+   "max": 64
+  },
+  "obsidian": {
+   "id": 49,
+   "max": 64
+  },
+  "packed_ice": {
+   "id": 174,
+   "max": 64
+  },
+  "painting": {
+   "id": 321,
+   "max": 64
+  },
+  "paper": {
+   "id": 339,
+   "max": 64
+  },
+  "piston": {
+   "id": 33,
+   "max": 64
+  },
+  "planks": {
+   "id": 5,
+   "max": 64
+  },
+  "poisonous_potato": {
+   "id": 394,
+   "max": 64
+  },
+  "porkchop": {
+   "id": 319,
+   "max": 64
+  },
+  "potato": {
+   "id": 392,
+   "max": 64
+  },
+  "potion": {
+   "id": 373,
+   "max": 1
+  },
+  "prismarine": {
+   "id": 168,
+   "max": 64
+  },
+  "prismarine_crystals": {
+   "id": 410,
+   "max": 64
+  },
+  "prismarine_shard": {
+   "id": 409,
+   "max": 64
+  },
+  "pumpkin": {
+   "id": 86,
+   "max": 64
+  },
+  "pumpkin_pie": {
+   "id": 400,
+   "max": 64
+  },
+  "pumpkin_seeds": {
+   "id": 361,
+   "max": 64
+  },
+  "quartz": {
+   "id": 406,
+   "max": 64
+  },
+  "quartz_block": {
+   "id": 155,
+   "max": 64
+  },
+  "quartz_ore": {
+   "id": 153,
+   "max": 64
+  },
+  "quartz_stairs": {
+   "id": 156,
+   "max": 64
+  },
+  "rabbit": {
+   "id": 411,
+   "max": 64
+  },
+  "rabbit_foot": {
+   "id": 414,
+   "max": 64
+  },
+  "rabbit_hide": {
+   "id": 415,
+   "max": 64
+  },
+  "rabbit_stew": {
+   "id": 413,
+   "max": 1
+  },
+  "rail": {
+   "id": 66,
+   "max": 64
+  },
+  "record_11": {
+   "id": 2266,
+   "max": 1
+  },
+  "record_13": {
+   "id": 2256,
+   "max": 1
+  },
+  "record_blocks": {
+   "id": 2258,
+   "max": 1
+  },
+  "record_cat": {
+   "id": 2257,
+   "max": 1
+  },
+  "record_chirp": {
+   "id": 2259,
+   "max": 1
+  },
+  "record_far": {
+   "id": 2260,
+   "max": 1
+  },
+  "record_mall": {
+   "id": 2261,
+   "max": 1
+  },
+  "record_mellohi": {
+   "id": 2262,
+   "max": 1
+  },
+  "record_stal": {
+   "id": 2263,
+   "max": 1
+  },
+  "record_strad": {
+   "id": 2264,
+   "max": 1
+  },
+  "record_wait": {
+   "id": 2267,
+   "max": 1
+  },
+  "record_ward": {
+   "id": 2265,
+   "max": 1
+  },
+  "red_flower": {
+   "id": 38,
+   "max": 64
+  },
+  "red_mushroom": {
+   "id": 40,
+   "max": 64
+  },
+  "red_mushroom_block": {
+   "id": 100,
+   "max": 64
+  },
+  "red_sandstone": {
+   "id": 179,
+   "max": 64
+  },
+  "red_sandstone_stairs": {
+   "id": 180,
+   "max": 64
+  },
+  "redstone": {
+   "id": 331,
+   "max": 64
+  },
+  "redstone_block": {
+   "id": 152,
+   "max": 64
+  },
+  "redstone_lamp": {
+   "id": 123,
+   "max": 64
+  },
+  "redstone_ore": {
+   "id": 73,
+   "max": 64
+  },
+  "redstone_torch": {
+   "id": 76,
+   "max": 64
+  },
+  "reeds": {
+   "id": 338,
+   "max": 64
+  },
+  "repeater": {
+   "id": 356,
+   "max": 64
+  },
+  "rotten_flesh": {
+   "id": 367,
+   "max": 64
+  },
+  "saddle": {
+   "id": 329,
+   "max": 1
+  },
+  "sand": {
+   "id": 12,
+   "max": 64
+  },
+  "sandstone": {
+   "id": 24,
+   "max": 64
+  },
+  "sandstone_stairs": {
+   "id": 128,
+   "max": 64
+  },
+  "sapling": {
+   "id": 6,
+   "max": 64
+  },
+  "sea_lantern": {
+   "id": 169,
+   "max": 64
+  },
+  "shears": {
+   "id": 359,
+   "max": 1
+  },
+  "sign": {
+   "id": 323,
+   "max": 16
+  },
+  "skull": {
+   "id": 397,
+   "max": 64
+  },
+  "slime": {
+   "id": 165,
+   "max": 64
+  },
+  "slime_ball": {
+   "id": 341,
+   "max": 64
+  },
+  "snow": {
+   "id": 80,
+   "max": 64
+  },
+  "snow_layer": {
+   "id": 78,
+   "max": 64
+  },
+  "snowball": {
+   "id": 332,
+   "max": 16
+  },
+  "soul_sand": {
+   "id": 88,
+   "max": 64
+  },
+  "spawn_egg": {
+   "id": 383,
+   "max": 64
+  },
+  "speckled_melon": {
+   "id": 382,
+   "max": 64
+  },
+  "spider_eye": {
+   "id": 375,
+   "max": 64
+  },
+  "sponge": {
+   "id": 19,
+   "max": 64
+  },
+  "spruce_door": {
+   "id": 427,
+   "max": 64
+  },
+  "spruce_fence": {
+   "id": 188,
+   "max": 64
+  },
+  "spruce_fence_gate": {
+   "id": 183,
+   "max": 64
+  },
+  "spruce_stairs": {
+   "id": 134,
+   "max": 64
+  },
+  "stained_glass": {
+   "id": 95,
+   "max": 64
+  },
+  "stained_glass_pane": {
+   "id": 160,
+   "max": 64
+  },
+  "stained_hardened_clay": {
+   "id": 159,
+   "max": 64
+  },
+  "stick": {
+   "id": 280,
+   "max": 64
+  },
+  "sticky_piston": {
+   "id": 29,
+   "max": 64
+  },
+  "stone": {
+   "id": 1,
+   "max": 64
+  },
+  "stone_axe": {
+   "id": 275,
+   "max": 1
+  },
+  "stone_brick_stairs": {
+   "id": 109,
+   "max": 64
+  },
+  "stone_button": {
+   "id": 77,
+   "max": 64
+  },
+  "stone_hoe": {
+   "id": 291,
+   "max": 1
+  },
+  "stone_pickaxe": {
+   "id": 274,
+   "max": 1
+  },
+  "stone_pressure_plate": {
+   "id": 70,
+   "max": 64
+  },
+  "stone_shovel": {
+   "id": 273,
+   "max": 1
+  },
+  "stone_slab": {
+   "id": 44,
+   "max": 64
+  },
+  "stone_slab2": {
+   "id": 182,
+   "max": 64
+  },
+  "stone_stairs": {
+   "id": 67,
+   "max": 64
+  },
+  "stone_sword": {
+   "id": 272,
+   "max": 1
+  },
+  "stonebrick": {
+   "id": 98,
+   "max": 64
+  },
+  "string": {
+   "id": 287,
+   "max": 64
+  },
+  "sugar": {
+   "id": 353,
+   "max": 64
+  },
+  "tallgrass": {
+   "id": 31,
+   "max": 64
+  },
+  "tnt": {
+   "id": 46,
+   "max": 64
+  },
+  "tnt_minecart": {
+   "id": 407,
+   "max": 1
+  },
+  "torch": {
+   "id": 50,
+   "max": 64
+  },
+  "trapdoor": {
+   "id": 96,
+   "max": 64
+  },
+  "trapped_chest": {
+   "id": 146,
+   "max": 64
+  },
+  "tripwire_hook": {
+   "id": 131,
+   "max": 64
+  },
+  "vine": {
+   "id": 106,
+   "max": 64
+  },
+  "water_bucket": {
+   "id": 326,
+   "max": 1
+  },
+  "waterlily": {
+   "id": 111,
+   "max": 64
+  },
+  "web": {
+   "id": 30,
+   "max": 64
+  },
+  "wheat": {
+   "id": 296,
+   "max": 64
+  },
+  "wheat_seeds": {
+   "id": 295,
+   "max": 64
+  },
+  "wooden_axe": {
+   "id": 271,
+   "max": 1
+  },
+  "wooden_button": {
+   "id": 143,
+   "max": 64
+  },
+  "wooden_door": {
+   "id": 324,
+   "max": 64
+  },
+  "wooden_hoe": {
+   "id": 290,
+   "max": 1
+  },
+  "wooden_pickaxe": {
+   "id": 270,
+   "max": 1
+  },
+  "wooden_pressure_plate": {
+   "id": 72,
+   "max": 64
+  },
+  "wooden_shovel": {
+   "id": 269,
+   "max": 1
+  },
+  "wooden_slab": {
+   "id": 126,
+   "max": 64
+  },
+  "wooden_sword": {
+   "id": 268,
+   "max": 1
+  },
+  "wool": {
+   "id": 35,
+   "max": 64
+  },
+  "writable_book": {
+   "id": 386,
+   "max": 1
+  },
+  "written_book": {
+   "id": 387,
+   "max": 16
+  },
+  "yellow_flower": {
+   "id": 37,
+   "max": 64
+  }
+ },
+ "mc": "1.8.9",
+ "source": {
+  "command": "python tests/make_legacy_registry_snapshot.py --mc 1.8.9",
+  "extractor": "tests/make_legacy_registry_snapshot.py",
+  "jar": "server.jar",
+  "jar_sha256": "c18e4245073aaff580eb7359902f0251436568b1647a9e443a924cdb73fa8312",
+  "method": "Bootstrap 后遍历 Item 与 Block 注册表并读取 Item 堆叠上限"
+ }
+}

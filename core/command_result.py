@@ -607,6 +607,26 @@ def is_unknown_command_output(output: str) -> bool:
     return _UNKNOWN_COMMAND_LINE_RE.search(output) is not None
 
 
+# 旧版原版服没有 Brigadier 的位置标记。只核对已实测的只读命令和对应的整行用法；
+# 聊天、物品名、帮助正文或带写操作的命令不能仅凭“Usage”获得重试许可。
+_LEGACY_QUERY_USAGE = (
+    (re.compile(r"/?(?:minecraft:)?time[ \t]+query(?:[ \t]+[a-z0-9_]+)?", re.I | re.ASCII),
+     re.compile(r"(?:Usage:[ \t]+)?/time <set\|add(?:\|query)?> <value>", re.I | re.ASCII)),
+    (re.compile(r"/?(?:minecraft:)?difficulty", re.I | re.ASCII),
+     re.compile(r"(?:Usage:[ \t]+)?/difficulty <new difficulty>", re.I | re.ASCII)),
+)
+
+
+def _legacy_usage_pattern(command: str) -> re.Pattern | None:
+    cmd = (command or "").strip()
+    return next((usage for query, usage in _LEGACY_QUERY_USAGE if query.fullmatch(cmd)), None)
+
+
+def is_legacy_query_usage(command: str, output: str) -> bool:
+    usage = _legacy_usage_pattern(command)
+    return usage is not None and usage.fullmatch(output.strip()) is not None
+
+
 def is_syntax_error_output(output: str) -> bool:
     """明确的解析/语法错误 —— 命令从未执行，可安全重写重试。"""
     low = _low(output)
@@ -795,6 +815,18 @@ def classify_command_output(
         res.confirmed_not_run = True      # 命令不存在 = 结构化的「没执行」证据（N01）
         return res
 
+    # 同一条回执还带有别的行、或未取得完整边界时，不能用片段证明没有执行。
+    usage = _legacy_usage_pattern(command)
+    if usage and any(usage.fullmatch(line.strip()) for line in out_s.splitlines()):
+        if boundary_confirmed is not True or not response_received or not usage.fullmatch(out_s):
+            res.reason = "查询回执不完整或混有其他文本，无法确认执行结果"
+            return res
+        res.status = "syntax_error"
+        res.reason = "服务端返回了该查询的用法，当前写法不受支持"
+        res.retryable = True
+        res.confirmed_not_run = True
+        return res
+
     # ---- 3) 明确解析错误：命令从未执行，可安全重写 ----
     if is_syntax_error_output(out_s):
         if is_anchored_success_output(command, out_s):
@@ -935,7 +967,7 @@ KNOWN_STATUSES = frozenset(STATUS_LABEL)
 
 # ===================== `time query daytime` 的回包（2026-10-21 真机） =====================
 #
-# `time query daytime` 是 **1.13+** 才有的子命令。1.7.10 上它回的是用法文本：
+# 1.7.10 上 time query daytime 回的是用法文本：
 #     `/time <set|add> <value>`
 # Paper/Spigot 之类回 `Unknown command. Try /help…`。
 # 而 `mc_server_status` 与 WebUI 的「服务器状态」卡原先**直接把它当时间贴出去** ——
@@ -945,6 +977,7 @@ KNOWN_STATUSES = frozenset(STATUS_LABEL)
 # 由调用方如实说「该版本不支持」，而不是把服务器的用法提示当数据。
 
 _DAYTIME_TICKS = re.compile(r"^\s*(-?\d{1,6})\s*$")
+_ELAPSED_189 = re.compile(r"(?:(?:the\s+)?time\s+is\s+)?([0-9]{1,10})", re.I)
 #: 1.13+ 原版（en_US）的形态是 ``The time is 593`` —— 真机 1.20.6 实测。
 #: 只认裸数字会把它判成「拿不到」，反而把现代服务端误伤（2026-10-21 真机踩到）。
 # v0.24.12（外部评估提出，本机真机日志复核）：1.12.2 的实测回包是 `The time is N`，
@@ -953,7 +986,20 @@ _DAYTIME_TICKS = re.compile(r"^\s*(-?\d{1,6})\s*$")
 _DAYTIME_PREFIX = re.compile(r"^\s*(?:the\s+)?time\s+is\s+(-?\d{1,6})\s*$", re.I)
 
 
-def parse_daytime_reply(raw: str) -> int | None:
+def parse_daytime_sample(raw: str, *, mc: tuple[int, ...] | None = None) -> tuple[int | None, int | None]:
+    """返回 (可从本次回包得出的天数, 当日 tick)。只在已核实的 1.8.9 解释累计值。"""
+    text = str(raw or "")
+    if mc == (1, 8, 9):
+        elapsed = _ELAPSED_189.fullmatch(text.strip())
+        if elapsed and (ticks := int(elapsed[1])) <= 2**31 - 1:
+            return divmod(ticks, 24000)
+        return None, None
+    match = _DAYTIME_TICKS.match(text) or _DAYTIME_PREFIX.match(text)
+    ticks = int(match[1]) if match else None
+    return None, ticks if ticks is not None and 0 <= ticks < 24000 else None
+
+
+def parse_daytime_reply(raw: str, *, mc: tuple[int, ...] | None = None) -> int | None:
     """把 `time query daytime` 的回包解析成 0..23999 的 tick；**解析不出返回 None**。
 
     认两种回包（都是真机抓到的原样）：
@@ -965,12 +1011,7 @@ def parse_daytime_reply(raw: str) -> int | None:
     其它一律 None：1.7.10 的用法文本 ``/time <set|add> <value>``、
     Paper 的 ``Unknown command``、空串、``1000 ticks`` 这种带尾巴的都不算。
     """
-    text = str(raw or "")
-    m = _DAYTIME_TICKS.match(text) or _DAYTIME_PREFIX.match(text)
-    if not m:
-        return None
-    v = int(m.group(1))
-    return v if 0 <= v < 24000 else None
+    return parse_daytime_sample(raw, mc=mc)[1]
 
 
 def daytime_clock(ticks: int) -> str:
@@ -987,7 +1028,7 @@ def daytime_clock(ticks: int) -> str:
 def format_daytime_line(ticks: int | None) -> str:
     """把 tick 数渲染成一行中文（拿不到就说清「这个版本没有这个能力」，不装懂）。"""
     if ticks is None:
-        return "游戏内时间：该服务端不支持 time query（1.13+ 才有），已跳过"
+        return "游戏内时间：服务端不支持 time query 或返回值无法识别，已跳过"
     return f"游戏内时间：{ticks} tick（约 {daytime_clock(ticks)}）"
 
 

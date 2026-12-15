@@ -52,6 +52,8 @@ def main() -> None:
         pipeline = page.locator("#wf_stats .stat").filter(has_text="流水线")
         check_text(pipeline, ".s", "总开关已关闭")
         assert page.locator("#sw_wf_tool").is_checked(), "单项工作流开关应保留原先的勾选"
+        assert page.locator("#cfg_wf_tool").is_checked(), "设置页应显示工具单项的已保存值"
+        assert "LLM 工具总开关" in page.locator("#cfg_wf_tip").text_content(), "设置页应说明工具总开关的影响"
         banner = page.locator("#wf_banner")
         assert "AI 能力" in banner.inner_text(), "工作流横幅应指向栏级总开关"
 

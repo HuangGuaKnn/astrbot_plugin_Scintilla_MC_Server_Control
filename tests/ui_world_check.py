@@ -82,10 +82,11 @@ class Scenario:
                     return fulfill(route, {"ok": True, "command": command, "preview_token": "preview:" + command})
                 self.rule_values[key] = value == "true" if key == "keepInventory" else int(value)
                 return fulfill(route, {"ok": True, "authorized": True, "state": "ok", "confirmed": True})
+            daylight_rule = self.world_status.get("daylight", {}).get("name", "doDaylightCycle")
             command = {
                 "difficulty": f"difficulty {value}", "default_mode": f"defaultgamemode {value}",
                 "time": f"time set {value}", "weather": f"weather {value}",
-                "freeze": "gamerule doDaylightCycle " + ("false" if value == "on" else "true"),
+                "freeze": f"gamerule {daylight_rule} " + ("false" if value == "on" else "true"),
             }[action]
             if body.get("preview"):
                 payload = {"ok": True, "command": command, "preview_token": "preview:" + command}
@@ -100,6 +101,8 @@ class Scenario:
                                        "state_label": "回执认不出"})
             if action == "freeze":
                 self.daylight = value == "off"
+                if "daylight" in self.world_status:
+                    self.world_status["daylight"]["value"] = self.daylight
             elif action == "time":
                 self.clock = "12:00"
             else:
@@ -193,6 +196,11 @@ def test_permissions_remote_and_layout(scenario):
     panel = page.locator("#server_panel_world")
     expect(page.locator("#world_seed")).to_have_text("-4172144997902289642")
     expect(page.locator("#world_size")).to_have_text("24 KiB")
+    columns = panel.locator('[aria-labelledby="world_dimensions"], [aria-labelledby="world_info"]')
+    dimensions, info = columns.evaluate_all("cards => cards.map(card => card.getBoundingClientRect().toJSON())")
+    assert abs(dimensions["y"] - info["y"]) < 2 and dimensions["x"] + dimensions["width"] <= info["x"], \
+        "D4 桌面维度和只读信息应并排显示"
+    expect(panel.locator("#world_actions_column .instant-note")).to_be_visible()
     scenario.remote = True
     page.locator("#world_refresh").click()
     for key in ("seed", "size", "saved"):
@@ -201,12 +209,15 @@ def test_permissions_remote_and_layout(scenario):
     for width in (390, 320):
         page.set_viewport_size({"width": width, "height": 850})
         assert panel.evaluate("node => node.scrollWidth <= node.clientWidth"), f"世界页在 {width}px 不应横向溢出"
+        expect(panel.locator("#world_actions_cell .instant-note")).to_be_visible()
+        expect(panel.locator(".world-dimensions thead th:visible")).to_have_text(["维度", "时间", "天气"])
     page.set_viewport_size(VIEWPORT)
     scenario.admin = False
     scenario.clock = "07:01"
     page.locator("#world_refresh").click()
     expect(page.locator("#world_daytime")).to_have_text("07:01")
     assert panel.locator("button, [role=button]").count() == 0, "W6 只读世界页不可渲染按钮"
+    expect(panel.locator(".instant-note:visible")).to_have_count(0)
 
 
 def test_tab_memory_and_visibility(scenario):
@@ -489,9 +500,9 @@ def test_clock_reuses_fresh_calibration(scenario):
     expect(clock, "W2 较旧状态回包不能覆盖更新的推送").to_have_text("Day 131 · 18:00")
 
 
-def test_modern_freeze_is_read_only(scenario):
+def test_modern_freeze(scenario):
     page = scenario.page
-    reason = "该世代已将 doDaylightCycle 更名为 minecraft:advance_time"
+    reason = "无法核实 minecraft:advance_time，暂不支持写入"
     scenario.world_status = {"daylight": {**field(False), "name": "minecraft:advance_time", "boundary_confirmed": False},
                              "disabled": {"freeze": {"on": reason, "off": reason}}}
     scenario.open()
@@ -506,6 +517,15 @@ def test_modern_freeze_is_read_only(scenario):
         expect(button).to_be_disabled()
         expect(button).to_have_attribute("title", reason)
     assert not scenario.actions
+    scenario.world_status["disabled"] = {"freeze": {}}
+    page.locator("#world_refresh").click()
+    expect(scenario.action("freeze", "off"), "M3 新版冻结按钮应跟随后端能力").to_be_enabled()
+    expect(rendered).to_have_text("开 边界未确认")
+    scenario.write("freeze", "off", "gamerule minecraft:advance_time true", True)
+    expect(scenario.action("freeze", "off")).to_have_attribute("aria-pressed", "true")
+    scenario.write("freeze", "on", "gamerule minecraft:advance_time false", True)
+    expect(scenario.action("freeze", "on")).to_have_attribute("aria-pressed", "true")
+    assert len(scenario.actions) == 4
 
 
 def test_direct_heartbeats_before_first_frame(scenario):
@@ -560,7 +580,7 @@ CASES = {"settings": test_settings_and_empty, "weather": test_weather,
          "permission": test_permissions_remote_and_layout, "lifecycle": test_tab_memory_and_visibility,
          "gamerules": test_compact_settings_and_game_rules, "advanced_gamerules": test_advanced_game_rules,
          "bridge_timeout": test_world_reads_do_not_retry_in_bridge, "clock": test_world_stream_clock,
-         "calibration": test_clock_reuses_fresh_calibration, "modern_freeze": test_modern_freeze_is_read_only,
+         "calibration": test_clock_reuses_fresh_calibration, "modern_freeze": test_modern_freeze,
          "direct_heartbeat": test_direct_heartbeats_before_first_frame, "bridge_handshake": test_bridge_waits_for_supported_frame}
 
 

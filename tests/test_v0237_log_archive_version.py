@@ -58,6 +58,7 @@ _skip: list[str] = []
 STARTUP_113 = "[14:32:00] [Server thread/INFO]: Starting minecraft server version 1.13.2\n"
 STARTUP_189 = "[16:00:00] [Server thread/INFO]: Starting minecraft server version 1.8.9\n"
 FORGE_201 = "[12:00:00] [main/INFO]: Forge mod loading, version 47.4.23, for MC 1.20.1\n"
+NEOFORGE = "[12:00:00] [NeoForgeMod/INFO]: NeoForge mod loading, version 21.1.255, for MC 1.21.1\n"
 
 
 def check(name: str, cond: bool, detail: str = "") -> None:
@@ -108,6 +109,13 @@ def make_server(root: Path, latest: str = "", archives=(), markers: bool = True)
 
 def main() -> None:
     tmp = Path(tempfile.mkdtemp(prefix="n3_"))
+    for current in (True, False):
+        neo = make_server(tmp / f"neo-{current}", latest=NEOFORGE if current else "",
+                          archives=[] if current else [("previous.log.gz", NEOFORGE, 1)])
+        plugin = make_plugin({"server_dir": str(neo)})
+        check("N1 当前和归档日志保留 NeoForge 名称",
+              plugin.detect_server_version() == "MC 1.21.1 · NeoForge 21.1.255"
+              and plugin._resolve_version_info().mc == (1, 21, 1))
 
     print("---- 一、正例：现役日志没有，归档里有 ----")
     d = make_server(tmp / "a", latest="[00:35:01] [RCON Listener #1/INFO]: Rcon connection from: /127.0.0.1\n",
